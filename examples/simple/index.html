@@ -1,0 +1,380 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <title>rayon_wasm_mq - Simple Example</title>
+    <style>
+        body {
+            font-family: system-ui, sans-serif;
+            max-width: 800px;
+            margin: 50px auto;
+            padding: 20px;
+        }
+        h1 { color: #333; }
+        .test-section {
+            background: #f5f5f5;
+            padding: 20px;
+            margin: 20px 0;
+            border-radius: 8px;
+        }
+        button {
+            background: #007bff;
+            color: white;
+            border: none;
+            padding: 10px 20px;
+            border-radius: 4px;
+            cursor: pointer;
+            margin: 5px;
+        }
+        button:hover { background: #0056b3; }
+        button:disabled { background: #ccc; }
+        .result {
+            background: #e8f5e9;
+            padding: 10px;
+            margin-top: 10px;
+            border-radius: 4px;
+            font-family: monospace;
+            white-space: pre-wrap;
+        }
+        .error {
+            background: #ffebee;
+            color: #c62828;
+        }
+        #status {
+            padding: 10px;
+            margin: 10px 0;
+            border-radius: 4px;
+        }
+        .status-loading { background: #fff3e0; }
+        .status-ready { background: #e8f5e9; }
+        .status-error { background: #ffebee; }
+    </style>
+</head>
+<body>
+    <h1>rayon_wasm_mq - Parallel Iterator Example</h1>
+
+    <div id="status" class="status-loading">Loading WASM...</div>
+
+    <div class="test-section">
+        <h2>Configuration</h2>
+        <label>
+            Number of workers:
+            <select id="worker-count">
+                <option value="1">1 worker</option>
+                <option value="2">2 workers</option>
+                <option value="4" selected>4 workers</option>
+                <option value="8">8 workers</option>
+                <option value="16">16 workers</option>
+            </select>
+        </label>
+        <button id="btn-reinit">Reinitialize Pool</button>
+        <span id="pool-status"></span>
+    </div>
+
+    <div class="test-section">
+        <h2>Test: Double All Numbers</h2>
+        <p>Input: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]</p>
+        <button id="btn-double" disabled>Run double_all</button>
+        <div id="result-double" class="result" hidden></div>
+    </div>
+
+    <div class="test-section">
+        <h2>Test: Square All Numbers</h2>
+        <p>Input: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]</p>
+        <button id="btn-square" disabled>Run square_all</button>
+        <div id="result-square" class="result" hidden></div>
+    </div>
+
+    <div class="test-section">
+        <h2>Test: Chained Operations (Double then Square)</h2>
+        <p>Input: [1, 2, 3, 4, 5]</p>
+        <p>Expected: double first → [2, 4, 6, 8, 10], then square → [4, 16, 36, 64, 100]</p>
+        <button id="btn-complex" disabled>Run chained operation</button>
+        <div id="result-complex" class="result" hidden></div>
+    </div>
+
+    <div class="test-section">
+        <h2>Test: Large Dataset (Simple)</h2>
+        <p>Process 10,000 numbers with simple double operation</p>
+        <button id="btn-large" disabled>Run Parallel (workers)</button>
+        <button id="btn-large-seq" disabled>Run Sequential (main thread)</button>
+        <div id="result-large" class="result" hidden></div>
+    </div>
+
+    <div class="test-section">
+        <h2>Test: User-Defined Types (Point Distance)</h2>
+        <p>Compute distance from origin for 1,000 random 2D points - demonstrates custom types</p>
+        <button id="btn-distance" disabled>Run compute_distances</button>
+        <div id="result-distance" class="result" hidden></div>
+    </div>
+
+    <div class="test-section">
+        <h2>Test: CPU-Intensive (Count Primes)</h2>
+        <p>Count primes up to N for each number - much heavier computation</p>
+        <label>
+            Numbers to process:
+            <select id="prime-count">
+                <option value="20">20 numbers</option>
+                <option value="50">50 numbers</option>
+                <option value="100" selected>100 numbers</option>
+                <option value="200">200 numbers</option>
+            </select>
+        </label>
+        <label>
+            Max value (higher = more work per item):
+            <select id="prime-max">
+                <option value="5000">5,000</option>
+                <option value="10000" selected>10,000</option>
+                <option value="20000">20,000</option>
+                <option value="50000">50,000</option>
+            </select>
+        </label>
+        <br><br>
+        <button id="btn-primes" disabled>Run Parallel (workers)</button>
+        <button id="btn-primes-seq" disabled>Run Sequential (main thread)</button>
+        <div id="result-primes" class="result" hidden></div>
+    </div>
+
+    <script type="module">
+        import init, * as wasm_bindgen from './pkg/simple_example.js';
+
+        const status = document.getElementById('status');
+        const poolStatus = document.getElementById('pool-status');
+        const workerCountSelect = document.getElementById('worker-count');
+        const primeCountSelect = document.getElementById('prime-count');
+        const primeMaxSelect = document.getElementById('prime-max');
+        const buttons = {
+            double: document.getElementById('btn-double'),
+            square: document.getElementById('btn-square'),
+            complex: document.getElementById('btn-complex'),
+            large: document.getElementById('btn-large'),
+            largeSeq: document.getElementById('btn-large-seq'),
+            distance: document.getElementById('btn-distance'),
+            primes: document.getElementById('btn-primes'),
+            primesSeq: document.getElementById('btn-primes-seq'),
+            reinit: document.getElementById('btn-reinit'),
+        };
+        const results = {
+            double: document.getElementById('result-double'),
+            square: document.getElementById('result-square'),
+            complex: document.getElementById('result-complex'),
+            large: document.getElementById('result-large'),
+            distance: document.getElementById('result-distance'),
+            primes: document.getElementById('result-primes'),
+        };
+
+        let currentWorkerCount = 4;
+
+        function showResult(el, text, isError = false) {
+            el.textContent = text;
+            el.hidden = false;
+            el.classList.toggle('error', isError);
+        }
+
+        async function initPool(numWorkers) {
+            currentWorkerCount = numWorkers;
+            poolStatus.textContent = `(${numWorkers} workers)`;
+            status.textContent = 'Starting worker pool...';
+            await wasm_bindgen.init_parallel(
+                numWorkers,
+                './pkg/simple_example_bg.wasm',
+                './pkg/simple_example.js',
+                './worker.js'
+            );
+            status.textContent = 'Ready! Click a button to test.';
+            status.className = 'status-ready';
+        }
+
+        async function main() {
+            try {
+                // Initialize WASM (web target uses ES module default export)
+                status.textContent = 'Initializing WASM...';
+                await init('./pkg/simple_example_bg.wasm');
+
+                // Register all functions
+                status.textContent = 'Registering functions...';
+                wasm_bindgen.register_functions();
+
+                // Initialize the parallel pool
+                const numWorkers = parseInt(workerCountSelect.value, 10);
+                await initPool(numWorkers);
+
+                // Enable buttons
+                Object.values(buttons).forEach(btn => btn.disabled = false);
+
+            } catch (e) {
+                status.textContent = `Error: ${e}`;
+                status.className = 'status-error';
+                console.error(e);
+            }
+        }
+
+        // Button handlers
+        buttons.double.onclick = async () => {
+            buttons.double.disabled = true;
+            console.log('Button clicked: run_double_all');
+            try {
+                const input = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+                console.log('Calling run_double_all with input:', input);
+                const start = performance.now();
+                const result = await wasm_bindgen.double_all(input);
+                console.log('Got result:', result);
+                const elapsed = (performance.now() - start).toFixed(2);
+                showResult(results.double, `Result: [${result.join(', ')}]\nTime: ${elapsed}ms`);
+            } catch (e) {
+                console.error('Error:', e);
+                showResult(results.double, `Error: ${e}`, true);
+            }
+            buttons.double.disabled = false;
+        };
+
+        buttons.square.onclick = async () => {
+            buttons.square.disabled = true;
+            try {
+                const input = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+                const start = performance.now();
+                const result = await wasm_bindgen.square_all(input);
+                const elapsed = (performance.now() - start).toFixed(2);
+                showResult(results.square, `Result: [${result.join(', ')}]\nTime: ${elapsed}ms`);
+            } catch (e) {
+                showResult(results.square, `Error: ${e}`, true);
+            }
+            buttons.square.disabled = false;
+        };
+
+        buttons.complex.onclick = async () => {
+            buttons.complex.disabled = true;
+            try {
+                const input = [1, 2, 3, 4, 5];
+                const start = performance.now();
+                const result = await wasm_bindgen.double_then_square(input);
+                const elapsed = (performance.now() - start).toFixed(2);
+                showResult(results.complex, `Result: [${result.join(', ')}]\nTime: ${elapsed}ms`);
+            } catch (e) {
+                showResult(results.complex, `Error: ${e}`, true);
+            }
+            buttons.complex.disabled = false;
+        };
+
+        buttons.large.onclick = async () => {
+            buttons.large.disabled = true;
+            try {
+                const input = Array.from({ length: 10000 }, (_, i) => i + 1);
+                const start = performance.now();
+                const result = await wasm_bindgen.double_all(input);
+                const elapsed = (performance.now() - start).toFixed(2);
+                const sum = result.reduce((a, b) => a + b, 0);
+                showResult(results.large,
+                    `[PARALLEL] Processed ${result.length} numbers\n` +
+                    `Sum of results: ${sum}\n` +
+                    `Time: ${elapsed}ms`
+                );
+            } catch (e) {
+                showResult(results.large, `Error: ${e}`, true);
+            }
+            buttons.large.disabled = false;
+        };
+
+        buttons.largeSeq.onclick = () => {
+            buttons.largeSeq.disabled = true;
+            try {
+                const input = Array.from({ length: 10000 }, (_, i) => i + 1);
+                const start = performance.now();
+                const result = wasm_bindgen.double_all_sequential(input);
+                const elapsed = (performance.now() - start).toFixed(2);
+                const sum = result.reduce((a, b) => a + b, 0);
+                showResult(results.large,
+                    `[SEQUENTIAL] Processed ${result.length} numbers\n` +
+                    `Sum of results: ${sum}\n` +
+                    `Time: ${elapsed}ms`
+                );
+            } catch (e) {
+                showResult(results.large, `Error: ${e}`, true);
+            }
+            buttons.largeSeq.disabled = false;
+        };
+
+        buttons.distance.onclick = async () => {
+            buttons.distance.disabled = true;
+            try {
+                // Generate 1000 random points
+                const points = Array.from({ length: 1000 }, () => ({
+                    x: Math.random() * 100,
+                    y: Math.random() * 100
+                }));
+                const start = performance.now();
+                const result = await wasm_bindgen.compute_distances_js(points);
+                const elapsed = (performance.now() - start).toFixed(2);
+                const avgDistance = (result.reduce((a, b) => a + b, 0) / result.length).toFixed(2);
+                const maxDistance = Math.max(...result).toFixed(2);
+                showResult(results.distance,
+                    `Processed ${result.length} points\n` +
+                    `Average distance: ${avgDistance}\n` +
+                    `Max distance: ${maxDistance}\n` +
+                    `Time: ${elapsed}ms`
+                );
+            } catch (e) {
+                showResult(results.distance, `Error: ${e}`, true);
+            }
+            buttons.distance.disabled = false;
+        };
+
+        buttons.primes.onclick = async () => {
+            buttons.primes.disabled = true;
+            try {
+                const count = parseInt(primeCountSelect.value, 10);
+                const maxVal = parseInt(primeMaxSelect.value, 10);
+                // Generate numbers spread across the range for varied workload
+                const input = Array.from({ length: count }, (_, i) =>
+                    BigInt(Math.floor((i + 1) * maxVal / count))
+                );
+                const start = performance.now();
+                const result = await wasm_bindgen.count_primes_batch(input);
+                const elapsed = (performance.now() - start).toFixed(2);
+                const totalPrimes = result.reduce((a, b) => a + b, 0n);
+                showResult(results.primes,
+                    `[PARALLEL - ${currentWorkerCount} workers]\n` +
+                    `Processed ${result.length} numbers (max: ${maxVal})\n` +
+                    `Total primes found: ${totalPrimes}\n` +
+                    `Time: ${elapsed}ms`
+                );
+            } catch (e) {
+                showResult(results.primes, `Error: ${e}`, true);
+            }
+            buttons.primes.disabled = false;
+        };
+
+        buttons.primesSeq.onclick = () => {
+            buttons.primesSeq.disabled = true;
+            try {
+                const count = parseInt(primeCountSelect.value, 10);
+                const maxVal = parseInt(primeMaxSelect.value, 10);
+                const input = Array.from({ length: count }, (_, i) =>
+                    BigInt(Math.floor((i + 1) * maxVal / count))
+                );
+                const start = performance.now();
+                const result = wasm_bindgen.count_primes_sequential(input);
+                const elapsed = (performance.now() - start).toFixed(2);
+                const totalPrimes = result.reduce((a, b) => a + b, 0n);
+                showResult(results.primes,
+                    `[SEQUENTIAL]\n` +
+                    `Processed ${result.length} numbers (max: ${maxVal})\n` +
+                    `Total primes found: ${totalPrimes}\n` +
+                    `Time: ${elapsed}ms`
+                );
+            } catch (e) {
+                showResult(results.primes, `Error: ${e}`, true);
+            }
+            buttons.primesSeq.disabled = false;
+        };
+
+        buttons.reinit.onclick = async () => {
+            // Note: Currently the pool can only be initialized once
+            // This would require a page reload to truly reinitialize
+            alert('Pool reinitialization requires a page reload.\nChange the worker count and refresh the page.');
+        };
+
+        main();
+    </script>
+</body>
+</html>
