@@ -4,9 +4,9 @@ use serde::{Serialize, de::DeserializeOwned};
 pub trait ParallelIterator {
     type Item;
 
-    fn map<R>(self, fn_name: &'static str) -> ParMap<Self, R>
+    fn map<F, R>(self, f: F) -> ParMap<F, Self, R>
     where
-        R: DeserializeOwned,
+        F: Fn(Self::Item) -> R,
         Self: Sized;
 }
 
@@ -47,14 +47,14 @@ impl<'data, T> ParallelIterator for Iter<'data, T> {
     ///
     /// let results = vec![1, 2, 3, 4]
     ///     .into_par_iter()
-    ///     .par_map::<i32>("double")
+    ///     .par_map(double)
     ///     .collect_vec()
     ///     .await;
     /// ```
-    fn map<R>(self, fn_name: &'static str) -> ParMap<Self, R> {
+    fn map<F, R>(self, f: F) -> ParMap<F, Self, R> {
         ParMap {
             base: self,
-            fn_name,
+            f,
             _marker: std::marker::PhantomData,
         }
     }
@@ -84,27 +84,25 @@ impl<T> IntoIter<T> {
 impl<T> ParallelIterator for IntoIter<T> {
     type Item = T;
 
-    fn map<R>(self, fn_name: &'static str) -> ParMap<Self, R>
-    where
-        Self: Sized,
-    {
+    fn map<F, R>(self, f: F) -> ParMap<F, Self, R> {
         ParMap {
             base: self,
-            fn_name,
+            f,
             _marker: std::marker::PhantomData,
         }
     }
 }
 
 /// A parallel map operation (lazy - doesn't execute until collected)
-pub struct ParMap<I, R> {
+pub struct ParMap<F, I, R> {
     base: I,
-    fn_name: &'static str,
+    f: F,
     _marker: std::marker::PhantomData<R>,
 }
 
-impl<T, R> ParMap<Iter<'_, T>, R>
+impl<F, T, R> ParMap<F, Iter<'_, T>, R>
 where
+    F: 'static,
     T: Serialize + Clone,
     R: DeserializeOwned,
 {
@@ -116,19 +114,20 @@ where
     /// # Panics
     /// Panics if the worker pool has not been initialized.
     pub async fn collect_vec(self) -> Vec<R> {
-        execute_par_map(self.base.slice, self.fn_name)
+        execute_par_map(self.f, self.base.slice)
             .await
             .expect("parallel map failed")
     }
 
     /// Collect results, returning an error on failure instead of panicking
     pub async fn try_collect_vec(self) -> Result<Vec<R>, String> {
-        execute_par_map(self.base.slice, self.fn_name).await
+        execute_par_map(self.f, self.base.slice).await
     }
 }
 
-impl<T, R> ParMap<IntoIter<T>, R>
+impl<F, T, R> ParMap<F, IntoIter<T>, R>
 where
+    F: 'static,
     T: Serialize + Clone,
     R: DeserializeOwned,
 {
@@ -140,14 +139,14 @@ where
     /// # Panics
     /// Panics if the worker pool has not been initialized.
     pub async fn collect_vec(self) -> Vec<R> {
-        execute_par_map(&self.base.data, self.fn_name)
+        execute_par_map(self.f, &self.base.data)
             .await
             .expect("parallel map failed")
     }
 
     /// Collect results, returning an error on failure instead of panicking
     pub async fn try_collect_vec(self) -> Result<Vec<R>, String> {
-        execute_par_map(&self.base.data, self.fn_name).await
+        execute_par_map(self.f, &self.base.data).await
     }
 }
 

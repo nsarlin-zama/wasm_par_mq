@@ -64,23 +64,23 @@ fn compute_distance(p: Point) -> f64 {
 /// Double all numbers in parallel
 #[wasm_bindgen]
 pub async fn double_all(data: Vec<i32>) -> Vec<i32> {
-    data.par_iter().map::<i32>("double").collect_vec().await
+    data.par_iter().map(double).collect_vec().await
 }
 
 /// Square all numbers in parallel
 #[wasm_bindgen]
 pub async fn square_all(data: Vec<i32>) -> Vec<i32> {
-    data.par_iter().map::<i32>("square").collect_vec().await
+    data.par_iter().map(square).collect_vec().await
 }
 
 /// Chain multiple parallel operations: double then square
 #[wasm_bindgen]
 pub async fn double_then_square(data: Vec<i32>) -> Vec<i32> {
     // First, double everything
-    let doubled = data.par_iter().map::<i32>("double").collect_vec().await;
+    let doubled: Vec<i32> = data.par_iter().map(double).collect_vec().await;
 
     // Then square the results
-    doubled.par_iter().map::<i32>("square").collect_vec().await
+    doubled.par_iter().map(square).collect_vec().await
 }
 
 /// Count primes for each number in the list (CPU-intensive)
@@ -88,18 +88,14 @@ pub async fn double_then_square(data: Vec<i32>) -> Vec<i32> {
 pub async fn count_primes_batch(numbers: Vec<u64>) -> Vec<u64> {
     numbers
         .par_iter()
-        .map::<u64>("count_primes_up_to")
+        .map(count_primes_up_to)
         .collect_vec()
         .await
 }
 
 /// Compute distances from origin for a list of points (user-defined type)
 async fn compute_distances(points: Vec<Point>) -> Vec<f64> {
-    points
-        .par_iter()
-        .map::<f64>("compute_distance")
-        .collect_vec()
-        .await
+    points.par_iter().map(compute_distance).collect_vec().await
 }
 
 /// JS-callable wrapper for compute_distances

@@ -3,6 +3,7 @@
 //! Manages a pool of web workers and distributes tasks across them.
 
 use crate::messages::{self, MainToWorker, WorkerToMain};
+use crate::registry::FunctionId;
 use futures::channel::oneshot;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -218,8 +219,7 @@ pub fn num_workers() -> usize {
 }
 
 /// Submit a task to a worker and return a receiver for the result
-pub fn submit_task(
-    fn_name: &str,
+pub fn submit_task<F: 'static>(
     data: Vec<u8>,
 ) -> Result<oneshot::Receiver<Result<Vec<u8>, String>>, String> {
     POOL.with(|pool| {
@@ -236,7 +236,7 @@ pub fn submit_task(
                 worker,
                 &MainToWorker::Task {
                     task_id,
-                    fn_name: fn_name.to_string(),
+                    fn_id: FunctionId::of::<F>(),
                     data,
                 },
             )?;
@@ -247,8 +247,9 @@ pub fn submit_task(
 }
 
 /// Execute a parallel map operation across workers
-pub async fn execute_par_map<T, R>(data: &[T], fn_name: &str) -> Result<Vec<R>, String>
+pub async fn execute_par_map<F, T, R>(_f: F, data: &[T]) -> Result<Vec<R>, String>
 where
+    F: 'static,
     T: serde::Serialize + Clone,
     R: serde::de::DeserializeOwned,
 {
@@ -269,7 +270,7 @@ where
     for chunk in chunks {
         let chunk_bytes =
             postcard::to_allocvec(&chunk).map_err(|e| format!("serialize chunk error: {e}"))?;
-        let rx = submit_task(fn_name, chunk_bytes)?;
+        let rx = submit_task::<F>(chunk_bytes)?;
         receivers.push(rx);
     }
 

@@ -308,7 +308,7 @@ pub async fn msm_wnaf_g1_446_parallel(
     // Execute chunks in parallel across workers
     let chunk_results: Vec<SerializableG1Affine> = inputs
         .into_par_iter()
-        .map::<SerializableG1Affine>("msm_chunk_worker")
+        .map(msm_chunk_worker)
         .collect_vec()
         .await;
     web_sys::console::log_1(&format!("msm_chunk: {:#?}", start.elapsed()).into());

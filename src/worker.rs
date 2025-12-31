@@ -28,11 +28,11 @@ fn handle_task_message(event: MessageEvent) {
 
     let MainToWorker::Task {
         task_id,
-        fn_name,
+        fn_id,
         data,
     } = msg;
 
-    let response = match registry::execute(&fn_name, &data) {
+    let response = match registry::execute(fn_id, &data) {
         Ok(result) => WorkerToMain::Result {
             task_id,
             data: result,
