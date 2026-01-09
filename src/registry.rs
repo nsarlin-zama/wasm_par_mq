@@ -1,9 +1,33 @@
+/// Global registry of functions that can be called as worker tasks.
+///
+/// Since workers communicate with message passing, all the data needs to be serializable.
+/// This means that the function to be run in a task cannot simply be given as an argument. To
+/// circumvent this, we register a list of functions that can be called in this global registry,
+/// along with their names. This registration happens in the main wasm thread and in the workers,
+/// and only depends on compile time information, such that they will all end up with the exact
+/// same registry.
+/// The main thread will thus only have to send the name of the function to call, and the workers
+/// will be able to call them through their local registry.
+///
+/// # Example
+/// ```ignore
+/// use rayon_wasm_mq::{ParallelIterator, ParallelSlice, par_fn, register_fn};
+/// fn double(x: i32) -> i32 { x * 2 }
+/// register_fn!(double, i32, i32);
+///
+/// #[wasm_bindgen]
+/// pub async fn double_all(data: Vec<i32>) -> Vec<i32> {
+///     data.par_iter().map(par_fn!(double)).collect_vec().await
+/// }
+/// ```
 use once_cell::sync::Lazy;
 use serde::Deserialize;
 use serde::{Serialize, de::DeserializeOwned};
-use std::any::type_name;
+
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::hash::Hash;
+use std::marker::PhantomData;
 use std::sync::RwLock;
 
 /// A unique id for a function, used as a key in the registry
@@ -11,14 +35,11 @@ use std::sync::RwLock;
 /// Even if this type is Serialize, it should not be shared between different compiled binaries
 #[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 // Using the name as register key allows to print meaningful errors
-pub(crate) struct FunctionId(String);
+pub struct FunctionId(Cow<'static, str>);
 
 impl FunctionId {
-    pub(crate) fn of<F: 'static>() -> Self {
-        // Ok to use the type_name here, even if serialized and sent accross workers, since
-        // the type_name will be stable in the same compiled binary
-        let name = type_name::<F>();
-        Self(name.to_string())
+    pub const fn from_name(name: &'static str) -> Self {
+        Self(Cow::Borrowed(name))
     }
 }
 
@@ -26,36 +47,90 @@ impl FunctionId {
 /// The function processes each item in the chunk and returns a Vec of results.
 type ErasedChunkFn = Box<dyn Fn(&[u8]) -> Result<Vec<u8>, String> + Send + Sync>;
 
+/// A function entry that will be inserted in the registry.
+// Needs to be const constructible
+pub struct NewFnEntry {
+    fn_id: FunctionId,
+    handler: fn(&[u8]) -> Result<Vec<u8>, String>,
+}
+
+impl NewFnEntry {
+    /// Create a new function entry to be inserted in the registry.
+    ///
+    /// SHOULD NOT be called directly, use the [`register_fn!`] macro
+    // Made pub because it will be called in the macro that lives in user code.
+    pub const fn new(handler: fn(&[u8]) -> Result<Vec<u8>, String>, name: &'static str) -> Self {
+        Self {
+            fn_id: FunctionId::from_name(name),
+            handler,
+        }
+    }
+}
+
+/// An entry in the Registry. Can be used to send a task function to call to the workers
+// A wrapper for the FunctionId, with type information for compile time checks
+pub struct FnEntry<F> {
+    fn_id: FunctionId,
+    _phantom: PhantomData<F>,
+}
+
+impl<F> FnEntry<F> {
+    pub fn new(_f: F, name: &'static str) -> Self {
+        Self {
+            fn_id: FunctionId::from_name(name),
+            _phantom: PhantomData,
+        }
+    }
+
+    pub(crate) fn id(&self) -> &FunctionId {
+        &self.fn_id
+    }
+}
+
+impl<F> Clone for FnEntry<F> {
+    fn clone(&self) -> Self {
+        Self {
+            fn_id: self.fn_id.clone(),
+            _phantom: PhantomData,
+        }
+    }
+}
+
+/// Deserialize as a Vec of items
+///
+/// SHOULD NOT be called directly, use the [`register_fn!`] macro
+// Made pub because it will be called in the macro that lives in user code.
+pub fn deserialize_input_chunk<I: DeserializeOwned>(input_chunk: &[u8]) -> Result<Vec<I>, String> {
+    postcard::from_bytes(input_chunk).map_err(|e| format!("deserialize chunk error: {e}"))
+}
+
+/// Serialize the results
+///
+/// SHOULD NOT be called directly, use the [`register_fn!`] macro
+// Made pub because it will be called in the macro that lives in user code.
+pub fn serialize_output_chunk<O: Serialize>(output_chunk: Vec<O>) -> Result<Vec<u8>, String> {
+    postcard::to_allocvec(&output_chunk).map_err(|e| format!("serialize results error: {e}"))
+}
+
+// Collect all the NewFnEntry objects registered by user code
+inventory::collect!(NewFnEntry);
+
 /// Global registry for chunk-processing functions (used by workers)
 static REGISTRY: Lazy<RwLock<HashMap<FunctionId, ErasedChunkFn>>> =
     Lazy::new(|| RwLock::new(HashMap::new()));
 
-/// Register a function that will be applied to each element of a chunk.
+/// Initializes the registry with user defined functions, registered with the `register_fn` macro.
 ///
-/// The function takes a single item and returns a single result.
-/// When executed, it will be applied to each element in the input chunk.
-pub fn register<I, O, F>(f: F)
-where
-    I: DeserializeOwned,
-    O: Serialize,
-    F: Fn(I) -> O + Send + Sync + 'static,
-{
-    let wrapped: ErasedChunkFn = Box::new(move |data: &[u8]| {
-        // Deserialize as a Vec of items
-        let inputs: Vec<I> =
-            postcard::from_bytes(data).map_err(|e| format!("deserialize chunk error: {e}"))?;
+/// This should be called once at program startup.
+pub fn init_registry() {
+    let mut registry = REGISTRY.write().expect("registry poisoned");
 
-        // Apply function to each item
-        let outputs: Vec<O> = inputs.into_iter().map(&f).collect();
-
-        // Serialize the results
-        postcard::to_allocvec(&outputs).map_err(|e| format!("serialize results error: {e}"))
-    });
-
-    REGISTRY
-        .write()
-        .expect("registry poisoned")
-        .insert(FunctionId::of::<F>(), wrapped);
+    // The inventory doc advises calling `__wasm_call_ctors` before iterating. However, when
+    // using wasm-bindgen, ctors are handled automatically, so no manual call is needed. Calling
+    // it twice could be dangerous if other dependencies add non-idempotent ctors.
+    for entry in inventory::iter::<NewFnEntry> {
+        registry.insert(entry.fn_id.clone(), Box::new(entry.handler));
+    }
 }
 
 /// Execute a registered chunk function by name with serialized input data.
@@ -68,25 +143,48 @@ pub(crate) fn execute(fn_id: FunctionId, data: &[u8]) -> Result<Vec<u8>, String>
     f(data)
 }
 
-/// Check if a sync function is registered
-pub fn is_registered<F: 'static>(_f: F) -> bool {
-    REGISTRY
-        .read()
-        .expect("registry poisoned")
-        .contains_key(&FunctionId::of::<F>())
-}
-
 /// Macro to register a function that processes individual items.
 /// The function will be applied to each element in a chunk.
 ///
 /// # Example
 /// ```ignore
 /// fn double(x: i32) -> i32 { x * 2 }
-/// register_fn!(double);
+/// register_fn!(double, i32, i32);
 /// ```
 #[macro_export]
 macro_rules! register_fn {
-    ($fn:ident) => {
-        $crate::registry::register($fn)
+    ($fn:ident, $input:ty, $output:ty) => {
+        ::rayon_wasm_mq::paste! {
+            fn [<__handler_ $fn>](data: &[u8]) -> Result<Vec<u8>, String> {
+                let inputs: Vec<$input> = ::rayon_wasm_mq::registry::deserialize_input_chunk(data)?;
+                let outputs: Vec<$output> = inputs.into_iter().map($fn).collect();
+                ::rayon_wasm_mq::registry::serialize_output_chunk(outputs)
+            }
+
+            ::rayon_wasm_mq::submit_fn_entry! {
+                ::rayon_wasm_mq::registry::NewFnEntry::new([<__handler_ $fn>], stringify!($fn))
+            }
+        }
     };
+}
+
+/// This macro used to wrap a function that should be called inside a parallel map.
+///
+/// # Example
+/// ```ignore
+/// fn double(x: i32) -> i32 { x * 2 }
+/// register_fn!(double, i32, i32);
+///
+/// #[wasm_bindgen]
+/// pub async fn double_all(data: Vec<i32>) -> Vec<i32> {
+///     data.par_iter().map(par_fn!(double)).collect_vec().await
+/// }
+/// ```
+#[macro_export]
+macro_rules! par_fn {
+    ($fn: ident) => {{
+        use ::rayon_wasm_mq::registry::{FnEntry, FunctionId};
+
+        FnEntry::new($fn, stringify!($fn))
+    }};
 }

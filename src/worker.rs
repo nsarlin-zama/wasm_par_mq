@@ -1,5 +1,5 @@
 use crate::messages::{self, MainToWorker, WorkerToMain};
-use crate::registry;
+use crate::registry::{self, init_registry};
 use wasm_bindgen::prelude::*;
 use web_sys::{DedicatedWorkerGlobalScope, MessageEvent};
 
@@ -7,6 +7,8 @@ use web_sys::{DedicatedWorkerGlobalScope, MessageEvent};
 /// Sets up message handling for task execution.
 #[wasm_bindgen]
 pub fn start_worker() {
+    init_registry();
+
     let global: DedicatedWorkerGlobalScope = js_sys::global().unchecked_into();
 
     let onmessage = Closure::wrap(Box::new(handle_task_message) as Box<dyn FnMut(MessageEvent)>);

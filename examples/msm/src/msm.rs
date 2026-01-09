@@ -3,7 +3,7 @@ use web_time::Instant;
 use ark_ec::short_weierstrass::Affine;
 use ark_ec::{AffineRepr, CurveGroup};
 use ark_ff::{AdditiveGroup, BigInteger, Field, Fp, PrimeField};
-use rayon_wasm_mq::{IntoParallelIterator, ParallelIterator};
+use rayon_wasm_mq::{IntoParallelIterator, ParallelIterator, par_fn};
 use serde::{Deserialize, Serialize};
 
 use crate::curve_446::g1::G1Projective;
@@ -308,7 +308,7 @@ pub async fn msm_wnaf_g1_446_parallel(
     // Execute chunks in parallel across workers
     let chunk_results: Vec<SerializableG1Affine> = inputs
         .into_par_iter()
-        .map(msm_chunk_worker)
+        .map(par_fn!(msm_chunk_worker))
         .collect_vec()
         .await;
     web_sys::console::log_1(&format!("msm_chunk: {:#?}", start.elapsed()).into());

@@ -1,10 +1,10 @@
-use crate::pool::execute_par_map;
+use crate::{pool::execute_par_map, registry::FnEntry};
 use serde::{Serialize, de::DeserializeOwned};
 
 pub trait ParallelIterator {
     type Item;
 
-    fn map<F, R>(self, f: F) -> ParMap<F, Self, R>
+    fn map<F, R>(self, f: FnEntry<F>) -> ParMap<F, Self, R>
     where
         F: Fn(Self::Item) -> R,
         Self: Sized;
@@ -51,7 +51,7 @@ impl<'data, T> ParallelIterator for Iter<'data, T> {
     ///     .collect_vec()
     ///     .await;
     /// ```
-    fn map<F, R>(self, f: F) -> ParMap<F, Self, R> {
+    fn map<F, R>(self, f: FnEntry<F>) -> ParMap<F, Self, R> {
         ParMap {
             base: self,
             f,
@@ -84,7 +84,7 @@ impl<T> IntoIter<T> {
 impl<T> ParallelIterator for IntoIter<T> {
     type Item = T;
 
-    fn map<F, R>(self, f: F) -> ParMap<F, Self, R> {
+    fn map<F, R>(self, f: FnEntry<F>) -> ParMap<F, Self, R> {
         ParMap {
             base: self,
             f,
@@ -96,13 +96,14 @@ impl<T> ParallelIterator for IntoIter<T> {
 /// A parallel map operation (lazy - doesn't execute until collected)
 pub struct ParMap<F, I, R> {
     base: I,
-    f: F,
+    f: FnEntry<F>,
     _marker: std::marker::PhantomData<R>,
 }
 
 impl<F, T, R> ParMap<F, Iter<'_, T>, R>
 where
-    F: 'static,
+    // TODO: use I, O
+    // TODO: add bounds on F
     T: Serialize + Clone,
     R: DeserializeOwned,
 {
@@ -127,7 +128,8 @@ where
 
 impl<F, T, R> ParMap<F, IntoIter<T>, R>
 where
-    F: 'static,
+    // TODO: use I, O
+    // TODO: add bounds on F
     T: Serialize + Clone,
     R: DeserializeOwned,
 {

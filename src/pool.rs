@@ -3,7 +3,7 @@
 //! Manages a pool of web workers and distributes tasks across them.
 
 use crate::messages::{self, MainToWorker, WorkerToMain};
-use crate::registry::FunctionId;
+use crate::registry::{FnEntry, init_registry};
 use futures::channel::oneshot;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -90,6 +90,8 @@ pub async fn init_pool(
     bindgen_url: &str,
     worker_url: &str,
 ) -> Result<(), PoolError> {
+    init_registry();
+
     POOL.with(|pool| {
         if pool.borrow().is_some() {
             return Err(PoolError("pool already initialized".to_string()));
@@ -219,7 +221,8 @@ pub fn num_workers() -> usize {
 }
 
 /// Submit a task to a worker and return a receiver for the result
-pub fn submit_task<F: 'static>(
+pub fn submit_task<F>(
+    f: FnEntry<F>,
     data: Vec<u8>,
 ) -> Result<oneshot::Receiver<Result<Vec<u8>, String>>, String> {
     POOL.with(|pool| {
@@ -236,7 +239,7 @@ pub fn submit_task<F: 'static>(
                 worker,
                 &MainToWorker::Task {
                     task_id,
-                    fn_id: FunctionId::of::<F>(),
+                    fn_id: f.id().clone(),
                     data,
                 },
             )?;
@@ -247,9 +250,10 @@ pub fn submit_task<F: 'static>(
 }
 
 /// Execute a parallel map operation across workers
-pub async fn execute_par_map<F, T, R>(_f: F, data: &[T]) -> Result<Vec<R>, String>
+pub async fn execute_par_map<F, T, R>(f: FnEntry<F>, data: &[T]) -> Result<Vec<R>, String>
 where
-    F: 'static,
+    // TODO: use I, O
+    // TODO: add bounds on F
     T: serde::Serialize + Clone,
     R: serde::de::DeserializeOwned,
 {
@@ -270,7 +274,7 @@ where
     for chunk in chunks {
         let chunk_bytes =
             postcard::to_allocvec(&chunk).map_err(|e| format!("serialize chunk error: {e}"))?;
-        let rx = submit_task::<F>(chunk_bytes)?;
+        let rx = submit_task::<F>(f.clone(), chunk_bytes)?;
         receivers.push(rx);
     }
 

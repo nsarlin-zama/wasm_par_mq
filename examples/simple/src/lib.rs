@@ -1,4 +1,4 @@
-use rayon_wasm_mq::{ParallelIterator, ParallelSlice, register_fn};
+use rayon_wasm_mq::{ParallelIterator, ParallelSlice, par_fn, register_fn};
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 
@@ -56,31 +56,26 @@ fn compute_distance(p: Point) -> f64 {
     (p.x * p.x + p.y * p.y).sqrt()
 }
 
-// ============================================================================
-// Parallel operations exposed to JavaScript
-// These are ASYNC functions that use par_iter() to distribute work to workers
-// ============================================================================
-
 /// Double all numbers in parallel
 #[wasm_bindgen]
 pub async fn double_all(data: Vec<i32>) -> Vec<i32> {
-    data.par_iter().map(double).collect_vec().await
+    data.par_iter().map(par_fn!(double)).collect_vec().await
 }
 
 /// Square all numbers in parallel
 #[wasm_bindgen]
 pub async fn square_all(data: Vec<i32>) -> Vec<i32> {
-    data.par_iter().map(square).collect_vec().await
+    data.par_iter().map(par_fn!(square)).collect_vec().await
 }
 
 /// Chain multiple parallel operations: double then square
 #[wasm_bindgen]
 pub async fn double_then_square(data: Vec<i32>) -> Vec<i32> {
     // First, double everything
-    let doubled: Vec<i32> = data.par_iter().map(double).collect_vec().await;
+    let doubled: Vec<i32> = data.par_iter().map(par_fn!(double)).collect_vec().await;
 
     // Then square the results
-    doubled.par_iter().map(square).collect_vec().await
+    doubled.par_iter().map(par_fn!(square)).collect_vec().await
 }
 
 /// Count primes for each number in the list (CPU-intensive)
@@ -88,14 +83,18 @@ pub async fn double_then_square(data: Vec<i32>) -> Vec<i32> {
 pub async fn count_primes_batch(numbers: Vec<u64>) -> Vec<u64> {
     numbers
         .par_iter()
-        .map(count_primes_up_to)
+        .map(par_fn!(count_primes_up_to))
         .collect_vec()
         .await
 }
 
 /// Compute distances from origin for a list of points (user-defined type)
 async fn compute_distances(points: Vec<Point>) -> Vec<f64> {
-    points.par_iter().map(compute_distance).collect_vec().await
+    points
+        .par_iter()
+        .map(par_fn!(compute_distance))
+        .collect_vec()
+        .await
 }
 
 /// JS-callable wrapper for compute_distances
@@ -107,14 +106,10 @@ pub async fn compute_distances_js(points: JsValue) -> Result<Vec<f64>, JsValue> 
     Ok(compute_distances(points).await)
 }
 
-/// Register all worker functions.
-#[wasm_bindgen]
-pub fn register_functions() {
-    register_fn!(double);
-    register_fn!(square);
-    register_fn!(count_primes_up_to);
-    register_fn!(compute_distance);
-}
+register_fn!(double, i32, i32);
+register_fn!(square, i32, i32);
+register_fn!(count_primes_up_to, u64, u64);
+register_fn!(compute_distance, Point, f64);
 
 /// Initialize the parallel execution pool
 #[wasm_bindgen]

@@ -191,10 +191,6 @@
                 status.textContent = 'Initializing WASM...';
                 await init('./pkg/simple_example_bg.wasm');
 
-                // Register all functions
-                status.textContent = 'Registering functions...';
-                wasm_bindgen.register_functions();
-
                 // Initialize the parallel pool
                 const numWorkers = parseInt(workerCountSelect.value, 10);
                 await initPool(numWorkers);
