@@ -19,8 +19,8 @@ pub struct Iter<'data, T> {
 }
 
 impl<'data, T> Iter<'data, T> {
-    /// Create a new parallel iterator from a vector
-    pub fn new(slice: &'data [T]) -> Self {
+    /// Create a new parallel iterator from a slice
+    pub(crate) fn new(slice: &'data [T]) -> Self {
         Self { slice }
     }
 
@@ -69,7 +69,7 @@ pub struct IntoIter<T> {
 
 impl<T> IntoIter<T> {
     /// Create a new parallel iterator from a vector
-    pub fn new(data: Vec<T>) -> Self {
+    pub(crate) fn new(data: Vec<T>) -> Self {
         Self { data }
     }
 

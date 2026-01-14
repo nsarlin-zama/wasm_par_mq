@@ -11,6 +11,8 @@ use std::rc::Rc;
 use wasm_bindgen::prelude::*;
 use web_sys::Worker;
 
+type ReadySender = Rc<RefCell<Option<oneshot::Sender<Result<(), String>>>>>;
+
 thread_local! {
     static POOL: RefCell<Option<WorkerPool>> = const { RefCell::new(None) };
 }
@@ -163,7 +165,7 @@ pub async fn init_pool(
 fn handle_worker_message(
     event: web_sys::MessageEvent,
     workers_ready: &Rc<RefCell<usize>>,
-    ready_tx: &Rc<RefCell<Option<oneshot::Sender<Result<(), String>>>>>,
+    ready_tx: &ReadySender,
     num_workers: usize,
 ) {
     let msg: WorkerToMain = match messages::from_js(event.data()) {
@@ -221,7 +223,7 @@ pub fn num_workers() -> usize {
 }
 
 /// Submit a task to a worker and return a receiver for the result
-pub fn submit_task<F: RegisteredFn>(
+fn submit_task<F: RegisteredFn>(
     f: FnEntry<F>,
     data: Vec<u8>,
 ) -> Result<oneshot::Receiver<Result<Vec<u8>, String>>, String> {
@@ -250,7 +252,7 @@ pub fn submit_task<F: RegisteredFn>(
 }
 
 /// Execute a parallel map operation across workers
-pub async fn execute_par_map<F, I, O>(f: FnEntry<F>, data: &[I]) -> Result<Vec<O>, String>
+pub(crate) async fn execute_par_map<F, I, O>(f: FnEntry<F>, data: &[I]) -> Result<Vec<O>, String>
 where
     I: serde::Serialize + Clone,
     O: serde::de::DeserializeOwned,

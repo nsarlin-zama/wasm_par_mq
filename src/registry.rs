@@ -20,32 +20,31 @@
 ///     data.par_iter().map(par_fn!(double)).collect_vec().await
 /// }
 /// ```
-use once_cell::sync::Lazy;
 use serde::Deserialize;
 use serde::{Serialize, de::DeserializeOwned};
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::marker::PhantomData;
-use std::sync::RwLock;
 
 /// A unique id for a function, used as a key in the registry
 ///
 /// Even if this type is Serialize, it should not be shared between different compiled binaries
 #[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 // Using the name as register key allows to print meaningful errors
-pub struct FunctionId(Cow<'static, str>);
+pub(crate) struct FunctionId(Cow<'static, str>);
 
 impl FunctionId {
-    pub const fn from_name(name: &'static str) -> Self {
+    pub(crate) const fn from_name(name: &'static str) -> Self {
         Self(Cow::Borrowed(name))
     }
 }
 
 /// Type-erased function that operates on a serialized chunk and returns serialized results.
 /// The function processes each item in the chunk and returns a Vec of results.
-type ErasedChunkFn = Box<dyn Fn(&[u8]) -> Result<Vec<u8>, String> + Send + Sync>;
+type ErasedChunkFn = Box<dyn Fn(&[u8]) -> Result<Vec<u8>, String>>;
 
 /// A function entry that will be inserted in the registry.
 // Needs to be const constructible
@@ -135,32 +134,37 @@ pub fn serialize_output_chunk<O: Serialize>(output_chunk: Vec<O>) -> Result<Vec<
 // Collect all the NewFnEntry objects registered by user code
 inventory::collect!(NewFnEntry);
 
-/// Global registry for chunk-processing functions (used by workers)
-static REGISTRY: Lazy<RwLock<HashMap<FunctionId, ErasedChunkFn>>> =
-    Lazy::new(|| RwLock::new(HashMap::new()));
+thread_local! {
+    /// Global registry for chunk-processing functions (used by workers)
+    static REGISTRY: RefCell<HashMap<FunctionId, ErasedChunkFn>> = RefCell::new(HashMap::new());
+}
 
 /// Initializes the registry with user defined functions, registered with the `register_fn` macro.
 ///
 /// This should be called once at program startup.
-pub fn init_registry() {
-    let mut registry = REGISTRY.write().expect("registry poisoned");
+pub(crate) fn init_registry() {
+    REGISTRY.with(|registry| {
+        let mut registry = registry.borrow_mut();
 
-    // The inventory doc advises calling `__wasm_call_ctors` before iterating. However, when
-    // using wasm-bindgen, ctors are handled automatically, so no manual call is needed. Calling
-    // it twice could be dangerous if other dependencies add non-idempotent ctors.
-    for entry in inventory::iter::<NewFnEntry> {
-        registry.insert(entry.fn_id.clone(), Box::new(entry.handler));
-    }
+        // The inventory doc advises calling `__wasm_call_ctors` before iterating. However, when
+        // using wasm-bindgen, ctors are handled automatically, so no manual call is needed. Calling
+        // it twice could be dangerous if other dependencies add non-idempotent ctors.
+        for entry in inventory::iter::<NewFnEntry> {
+            registry.insert(entry.fn_id.clone(), Box::new(entry.handler));
+        }
+    });
 }
 
 /// Execute a registered chunk function by name with serialized input data.
 /// The input should be a serialized Vec of items, and the output is a serialized Vec of results.
 pub(crate) fn execute(fn_id: FunctionId, data: &[u8]) -> Result<Vec<u8>, String> {
-    let registry = REGISTRY.read().expect("registry poisoned");
-    let f = registry
-        .get(&fn_id)
-        .ok_or_else(|| format!("function {} not found in registry", fn_id.0))?;
-    f(data)
+    REGISTRY.with(|registry| {
+        let registry = registry.borrow();
+        let f = registry
+            .get(&fn_id)
+            .ok_or_else(|| format!("function {} not found in registry", fn_id.0))?;
+        f(data)
+    })
 }
 
 /// Macro to register a function that processes individual items.
@@ -174,11 +178,11 @@ pub(crate) fn execute(fn_id: FunctionId, data: &[u8]) -> Result<Vec<u8>, String>
 #[macro_export]
 macro_rules! register_fn {
     ($fn:ident, $input:ty, $output:ty) => {
-        ::rayon_wasm_mq::paste! {
+        ::rayon_wasm_mq::__private::paste! {
             fn [<__handler_ $fn>](data: &[u8]) -> Result<Vec<u8>, String> {
-                let inputs: Vec<$input> = ::rayon_wasm_mq::registry::deserialize_input_chunk(data)?;
+                let inputs: Vec<$input> = ::rayon_wasm_mq::__private::deserialize_input_chunk(data)?;
                 let outputs: Vec<$output> = inputs.into_iter().map($fn).collect();
-                ::rayon_wasm_mq::registry::serialize_output_chunk(outputs)
+                ::rayon_wasm_mq::__private::serialize_output_chunk(outputs)
             }
 
             // Create a type with the same name as the function. Since types and values live in
@@ -190,16 +194,16 @@ macro_rules! register_fn {
             #[doc(hidden)]
             #[allow(non_camel_case_types)]
             pub struct $fn {}
-            impl ::rayon_wasm_mq::registry::RegisteredFn for $fn {
+            impl ::rayon_wasm_mq::__private::RegisteredFn for $fn {
                 type Input = $input;
                 type Output = $output;
                 // TODO: improve uniqueness
                 const NAME: &'static str = stringify!($fn);
             }
 
-            ::rayon_wasm_mq::submit_fn_entry! {
-                ::rayon_wasm_mq::registry::NewFnEntry::new([<__handler_ $fn>],
-                    <$fn as ::rayon_wasm_mq::registry::RegisteredFn>::NAME)
+            ::rayon_wasm_mq::__private::submit_fn_entry! {
+                ::rayon_wasm_mq::__private::NewFnEntry::new([<__handler_ $fn>],
+                    <$fn as ::rayon_wasm_mq::__private::RegisteredFn>::NAME)
             }
         }
     };
@@ -223,6 +227,6 @@ macro_rules! register_fn {
 #[macro_export]
 macro_rules! par_fn {
     ($fn: ident) => {
-        ::rayon_wasm_mq::registry::FnEntry::<$fn>::new()
+        ::rayon_wasm_mq::__private::FnEntry::<$fn>::new()
     };
 }
