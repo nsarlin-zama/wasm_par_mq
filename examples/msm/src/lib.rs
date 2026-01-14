@@ -6,8 +6,7 @@ use ark_ec::{
 };
 use ark_ff::{BigInt, Field, Fp, FpConfig, UniformRand};
 use curve_446::{Fr, g1::G1Affine};
-use msm::{MsmChunkInput, msm_chunk_worker, msm_wnaf_g1_446, msm_wnaf_g1_446_parallel};
-use rayon_wasm_mq::register_fn;
+use msm::{msm_wnaf_g1_446, msm_wnaf_g1_446_parallel};
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 
@@ -99,8 +98,6 @@ pub(crate) type SerializableG1Affine = SerializableAffine<SerializableFp>;
 pub fn init() {
     console_error_panic_hook::set_once();
 }
-
-register_fn!(msm_chunk_worker, MsmChunkInput, SerializableG1Affine);
 
 /// Initialize the parallel execution pool
 #[wasm_bindgen]

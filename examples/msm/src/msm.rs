@@ -3,7 +3,7 @@ use web_time::Instant;
 use ark_ec::short_weierstrass::Affine;
 use ark_ec::{AffineRepr, CurveGroup};
 use ark_ff::{AdditiveGroup, BigInteger, Field, Fp, PrimeField};
-use rayon_wasm_mq::{IntoParallelIterator, ParallelIterator, par_fn};
+use rayon_wasm_mq::{IntoParallelIterator, ParallelIterator, par_fn, register_fn};
 use serde::{Deserialize, Serialize};
 
 use crate::curve_446::g1::G1Projective;
@@ -278,6 +278,7 @@ pub fn msm_chunk_worker(input: MsmChunkInput) -> SerializableG1Affine {
     );
     res
 }
+register_fn!(msm_chunk_worker, MsmChunkInput, SerializableG1Affine);
 
 /// Parallel version of msm_wnaf_g1_446 that distributes base/scalar chunks across workers.
 /// Each worker computes a partial MSM, then results are summed.

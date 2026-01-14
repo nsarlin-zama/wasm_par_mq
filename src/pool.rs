@@ -3,7 +3,7 @@
 //! Manages a pool of web workers and distributes tasks across them.
 
 use crate::messages::{self, MainToWorker, WorkerToMain};
-use crate::registry::{FnEntry, init_registry};
+use crate::registry::{FnEntry, RegisteredFn, init_registry};
 use futures::channel::oneshot;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -221,7 +221,7 @@ pub fn num_workers() -> usize {
 }
 
 /// Submit a task to a worker and return a receiver for the result
-pub fn submit_task<F>(
+pub fn submit_task<F: RegisteredFn>(
     f: FnEntry<F>,
     data: Vec<u8>,
 ) -> Result<oneshot::Receiver<Result<Vec<u8>, String>>, String> {
@@ -250,12 +250,11 @@ pub fn submit_task<F>(
 }
 
 /// Execute a parallel map operation across workers
-pub async fn execute_par_map<F, T, R>(f: FnEntry<F>, data: &[T]) -> Result<Vec<R>, String>
+pub async fn execute_par_map<F, I, O>(f: FnEntry<F>, data: &[I]) -> Result<Vec<O>, String>
 where
-    // TODO: use I, O
-    // TODO: add bounds on F
-    T: serde::Serialize + Clone,
-    R: serde::de::DeserializeOwned,
+    I: serde::Serialize + Clone,
+    O: serde::de::DeserializeOwned,
+    F: RegisteredFn<Input = I, Output = O>,
 {
     let num_workers = num_workers();
 
@@ -268,7 +267,7 @@ where
     }
 
     let chunk_size = data.len().div_ceil(num_workers);
-    let chunks: Vec<Vec<T>> = data.chunks(chunk_size).map(|c| c.to_vec()).collect();
+    let chunks: Vec<Vec<I>> = data.chunks(chunk_size).map(|c| c.to_vec()).collect();
 
     let mut receivers = Vec::with_capacity(chunks.len());
     for chunk in chunks {
@@ -281,7 +280,7 @@ where
     let mut results = Vec::new();
     for rx in receivers {
         let result_bytes = rx.await.map_err(|_| "task channel closed".to_string())??;
-        let chunk_results: Vec<R> =
+        let chunk_results: Vec<O> =
             postcard::from_bytes(&result_bytes).map_err(|e| format!("deserialize result: {e}"))?;
         results.extend(chunk_results);
     }

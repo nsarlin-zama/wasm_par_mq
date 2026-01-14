@@ -1,4 +1,7 @@
-use crate::{pool::execute_par_map, registry::FnEntry};
+use crate::{
+    pool::execute_par_map,
+    registry::{FnEntry, RegisteredFn},
+};
 use serde::{Serialize, de::DeserializeOwned};
 
 pub trait ParallelIterator {
@@ -6,7 +9,7 @@ pub trait ParallelIterator {
 
     fn map<F, R>(self, f: FnEntry<F>) -> ParMap<F, Self, R>
     where
-        F: Fn(Self::Item) -> R,
+        F: RegisteredFn<Input = Self::Item, Output = R>,
         Self: Sized;
 }
 
@@ -100,12 +103,11 @@ pub struct ParMap<F, I, R> {
     _marker: std::marker::PhantomData<R>,
 }
 
-impl<F, T, R> ParMap<F, Iter<'_, T>, R>
+impl<F, I, O> ParMap<F, Iter<'_, I>, O>
 where
-    // TODO: use I, O
-    // TODO: add bounds on F
-    T: Serialize + Clone,
-    R: DeserializeOwned,
+    I: Serialize + Clone,
+    O: DeserializeOwned,
+    F: RegisteredFn<Input = I, Output = O>,
 {
     /// Collect the results of the parallel map operation.
     ///
@@ -114,24 +116,23 @@ where
     ///
     /// # Panics
     /// Panics if the worker pool has not been initialized.
-    pub async fn collect_vec(self) -> Vec<R> {
+    pub async fn collect_vec(self) -> Vec<O> {
         execute_par_map(self.f, self.base.slice)
             .await
             .expect("parallel map failed")
     }
 
     /// Collect results, returning an error on failure instead of panicking
-    pub async fn try_collect_vec(self) -> Result<Vec<R>, String> {
+    pub async fn try_collect_vec(self) -> Result<Vec<O>, String> {
         execute_par_map(self.f, self.base.slice).await
     }
 }
 
-impl<F, T, R> ParMap<F, IntoIter<T>, R>
+impl<F, I, O> ParMap<F, IntoIter<I>, O>
 where
-    // TODO: use I, O
-    // TODO: add bounds on F
-    T: Serialize + Clone,
-    R: DeserializeOwned,
+    I: Serialize + Clone,
+    O: DeserializeOwned,
+    F: RegisteredFn<Input = I, Output = O>,
 {
     /// Collect the results of the parallel map operation.
     ///
@@ -140,14 +141,14 @@ where
     ///
     /// # Panics
     /// Panics if the worker pool has not been initialized.
-    pub async fn collect_vec(self) -> Vec<R> {
+    pub async fn collect_vec(self) -> Vec<O> {
         execute_par_map(self.f, &self.base.data)
             .await
             .expect("parallel map failed")
     }
 
     /// Collect results, returning an error on failure instead of panicking
-    pub async fn try_collect_vec(self) -> Result<Vec<R>, String> {
+    pub async fn try_collect_vec(self) -> Result<Vec<O>, String> {
         execute_par_map(self.f, &self.base.data).await
     }
 }

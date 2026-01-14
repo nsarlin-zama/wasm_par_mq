@@ -74,16 +74,26 @@ pub struct FnEntry<F> {
     _phantom: PhantomData<F>,
 }
 
-impl<F> FnEntry<F> {
-    pub fn new(_f: F, name: &'static str) -> Self {
+impl<F: RegisteredFn> FnEntry<F> {
+    /// Returns the associated entry for an already registered function.
+    ///
+    /// SHOULD NOT be called directly, use the [`par_fn!`] macro
+    // Made pub because it will be called in the macro that lives in user code.
+    pub fn new() -> Self {
         Self {
-            fn_id: FunctionId::from_name(name),
+            fn_id: FunctionId::from_name(F::NAME),
             _phantom: PhantomData,
         }
     }
 
     pub(crate) fn id(&self) -> &FunctionId {
         &self.fn_id
+    }
+}
+
+impl<F: RegisteredFn> Default for FnEntry<F> {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -94,6 +104,16 @@ impl<F> Clone for FnEntry<F> {
             _phantom: PhantomData,
         }
     }
+}
+
+/// Marker trait for un function that has been added to the registry.
+///
+/// This SOULD NOT be implemented manually, use the [`register_fn!`] macro
+// Trait needs to be pub and cannot be sealed because it will be called by the macro from user code
+pub trait RegisteredFn {
+    type Input;
+    type Output;
+    const NAME: &'static str;
 }
 
 /// Deserialize as a Vec of items
@@ -161,14 +181,34 @@ macro_rules! register_fn {
                 ::rayon_wasm_mq::registry::serialize_output_chunk(outputs)
             }
 
+            // Create a type with the same name as the function. Since types and values live in
+            // different namespaces, it will not clash.
+            //
+            // This type is used as a marker type that will be used to add a compile time checks
+            // that a function called with `par_fn!` has previously been registered.
+            // The error message is not really good but at least it will refuse to compile.
+            #[doc(hidden)]
+            #[allow(non_camel_case_types)]
+            pub struct $fn {}
+            impl ::rayon_wasm_mq::registry::RegisteredFn for $fn {
+                type Input = $input;
+                type Output = $output;
+                // TODO: improve uniqueness
+                const NAME: &'static str = stringify!($fn);
+            }
+
             ::rayon_wasm_mq::submit_fn_entry! {
-                ::rayon_wasm_mq::registry::NewFnEntry::new([<__handler_ $fn>], stringify!($fn))
+                ::rayon_wasm_mq::registry::NewFnEntry::new([<__handler_ $fn>],
+                    <$fn as ::rayon_wasm_mq::registry::RegisteredFn>::NAME)
             }
         }
     };
 }
 
-/// This macro used to wrap a function that should be called inside a parallel map.
+/// This macro is used to wrap a function that can be called inside a parallel map.
+///
+/// # Warning
+/// The function must have been registered with `register_fn!` before
 ///
 /// # Example
 /// ```ignore
@@ -182,9 +222,7 @@ macro_rules! register_fn {
 /// ```
 #[macro_export]
 macro_rules! par_fn {
-    ($fn: ident) => {{
-        use ::rayon_wasm_mq::registry::{FnEntry, FunctionId};
-
-        FnEntry::new($fn, stringify!($fn))
-    }};
+    ($fn: ident) => {
+        ::rayon_wasm_mq::registry::FnEntry::<$fn>::new()
+    };
 }
