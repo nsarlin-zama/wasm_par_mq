@@ -1,7 +1,10 @@
-//! Worker pool that runs on the main thread.
+//! Worker pool for parallel execution.
 //!
 //! Manages a pool of web workers and distributes tasks across them.
+//! Supports both async (main thread) and sync (SyncExecutor) result handling.
 
+#[cfg(feature = "sync-api")]
+use crate::coordinator::register_task;
 use crate::messages::{self, MainToWorker, WorkerToMain};
 use crate::registry::{FnEntry, RegisteredFn, init_registry};
 use futures::channel::oneshot;
@@ -11,14 +14,34 @@ use std::rc::Rc;
 use wasm_bindgen::prelude::*;
 use web_sys::Worker;
 
-type ReadySender = Rc<RefCell<Option<oneshot::Sender<Result<(), String>>>>>;
+pub(crate) type ReadySender = Rc<RefCell<Option<oneshot::Sender<Result<(), String>>>>>;
 
 thread_local! {
     static POOL: RefCell<Option<WorkerPool>> = const { RefCell::new(None) };
 }
 
+/// Get the number of logical CPUs via `navigator.hardwareConcurrency`.
+fn get_hardware_concurrency() -> usize {
+    let global = js_sys::global();
+
+    // Try with Window (main thread)
+    if let Ok(window) = global.clone().dyn_into::<web_sys::Window>() {
+        return window.navigator().hardware_concurrency() as usize;
+    }
+
+    // Try with DedicatedWorkerGlobalScope (SyncExecutor)
+    #[cfg(feature = "sync-api")]
+    if let Ok(worker) = global.dyn_into::<web_sys::DedicatedWorkerGlobalScope>() {
+        return worker.navigator().hardware_concurrency() as usize;
+    }
+
+    // Fallback
+    4
+}
+
 /// Error type for pool operations
 #[derive(Debug, Clone)]
+// TODO: keep this?
 pub struct PoolError(pub String);
 
 impl std::fmt::Display for PoolError {
@@ -29,19 +52,62 @@ impl std::fmt::Display for PoolError {
 
 impl std::error::Error for PoolError {}
 
+/// Execution mode for the worker pool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PoolMode {
+    /// Async mode: workers are spawned directly from the main thread.
+    /// Results are delivered via async/await.
+    Async,
+    /// Sync mode: spawns a SyncExecutor worker which manages compute workers.
+    /// Enables blocking `collect_vec_sync()` calls.
+    /// Requires a coordinator (service worker) to be registered.
+    #[cfg(feature = "sync-api")]
+    Sync,
+}
+
+/// How results are delivered to the caller
+pub(crate) struct AsyncResultHandler {
+    /// Results are delivered via oneshot channels
+    waiters: HashMap<u64, oneshot::Sender<Result<Vec<u8>, String>>>,
+}
+
+impl AsyncResultHandler {
+    fn new() -> Self {
+        Self {
+            waiters: HashMap::new(),
+        }
+    }
+
+    /// Handle an incoming result from a worker
+    fn handle_result(&mut self, chunk_id: u64, result: Result<Vec<u8>, String>) {
+        if let Some(tx) = self.waiters.remove(&chunk_id) {
+            let _ = tx.send(result);
+        }
+    }
+
+    /// Register an async waiter for a chunk (only valid in Async mode)
+    fn register_waiter(&mut self, chunk_id: u64, tx: oneshot::Sender<Result<Vec<u8>, String>>) {
+        self.waiters.insert(chunk_id, tx);
+    }
+}
+
 struct WorkerPool {
     workers: Vec<Worker>,
-    pending_tasks: HashMap<u64, oneshot::Sender<Result<Vec<u8>, String>>>,
+    result_handler: Option<AsyncResultHandler>,
+    #[cfg(feature = "sync-api")]
     next_task_id: u64,
+    next_chunk_id: u64,
     next_worker: usize,
 }
 
 impl WorkerPool {
-    fn new() -> Self {
+    fn new(result_handler: Option<AsyncResultHandler>) -> Self {
         Self {
             workers: Vec::new(),
-            pending_tasks: HashMap::new(),
+            result_handler,
+            #[cfg(feature = "sync-api")]
             next_task_id: 0,
+            next_chunk_id: 0,
             next_worker: 0,
         }
     }
@@ -50,9 +116,17 @@ impl WorkerPool {
         self.workers.len()
     }
 
+    #[cfg(feature = "sync-api")]
     fn next_task_id(&mut self) -> u64 {
         let id = self.next_task_id;
         self.next_task_id += 1;
+        id
+    }
+
+    fn next_chunk_id(&mut self) -> u64 {
+        let id = self.next_chunk_id;
+        // TODO: handle overflows?
+        self.next_chunk_id += 1;
         id
     }
 
@@ -69,36 +143,65 @@ impl WorkerPool {
 
 /// Initialize the parallel execution pool.
 ///
-/// This spawns web workers that execute tasks in parallel.
-///
 /// # Arguments
-/// * `num_workers` - Number of workers for parallel execution
+/// * `mode` - `Async` for async/await results, `Sync` for blocking `collect_vec_sync()`.
+/// * `num_workers` - Number of workers. If `None`, auto-detects via `hardwareConcurrency`.
 /// * `wasm_url` - URL to the WASM module
 /// * `bindgen_url` - URL to the wasm-bindgen JS glue
 /// * `worker_url` - URL to worker.js
 ///
 /// # Example
 /// ```ignore
-/// init_pool(
-///     4,
-///     "/pkg/app_bg.wasm",
-///     "/pkg/app.js",
-///     "/pkg/worker.js"
-/// ).await?;
+/// use wasm_par_mq::PoolMode;
+///
+/// // Async mode
+/// init_pool(PoolMode::Async, None, "/pkg/app_bg.wasm", "/pkg/app.js", "/pkg/worker.js").await?;
+///
+/// // Sync mode (requires sync-api feature)
+/// init_pool(PoolMode::Sync, Some(4), "/pkg/app_bg.wasm", "/pkg/app.js", "/pkg/worker.js").await?;
 /// ```
 pub async fn init_pool(
-    num_workers: usize,
+    mode: PoolMode,
+    num_workers: Option<usize>,
     wasm_url: &str,
     bindgen_url: &str,
     worker_url: &str,
 ) -> Result<(), PoolError> {
+    match mode {
+        PoolMode::Async => {
+            init_pool_with_handler(
+                num_workers,
+                wasm_url,
+                bindgen_url,
+                worker_url,
+                Some(AsyncResultHandler::new()),
+            )
+            .await
+        }
+        #[cfg(feature = "sync-api")]
+        PoolMode::Sync => init_pool_sync(num_workers, wasm_url, bindgen_url, worker_url).await,
+    }
+}
+
+/// Initialize the pool with a custom result handler.
+///
+/// Used internally by `init_pool` (async) and `SyncExecutor` (sync).
+pub(crate) async fn init_pool_with_handler(
+    num_workers: Option<usize>,
+    wasm_url: &str,
+    bindgen_url: &str,
+    worker_url: &str,
+    result_handler: Option<AsyncResultHandler>,
+) -> Result<(), PoolError> {
     init_registry();
+
+    let num_workers = num_workers.unwrap_or_else(get_hardware_concurrency);
 
     POOL.with(|pool| {
         if pool.borrow().is_some() {
             return Err(PoolError("pool already initialized".to_string()));
         }
-        *pool.borrow_mut() = Some(WorkerPool::new());
+        *pool.borrow_mut() = Some(WorkerPool::new(result_handler));
         Ok(())
     })?;
 
@@ -118,10 +221,10 @@ pub async fn init_pool(
             .map_err(|e| PoolError(format!("failed to create worker: {e:?}")))?;
 
         // Set up message handler
-        let workers_ready_clone = workers_ready.clone();
+        let workers_ready = workers_ready.clone();
         let ready_tx_clone = ready_tx.clone();
         let onmessage = Closure::wrap(Box::new(move |event: web_sys::MessageEvent| {
-            handle_worker_message(event, &workers_ready_clone, &ready_tx_clone, num_workers);
+            handle_worker_message(event, &workers_ready, &ready_tx_clone, num_workers);
         }) as Box<dyn FnMut(_)>);
 
         worker.set_onmessage(Some(onmessage.as_ref().unchecked_ref()));
@@ -162,6 +265,46 @@ pub async fn init_pool(
     Ok(())
 }
 
+/// Initialize pool in sync mode.
+///
+/// Registers the coordinator service worker and spawns the SyncExecutor.
+/// The compute workers pool will be created by the SyncExecutor.
+#[cfg(feature = "sync-api")]
+async fn init_pool_sync(
+    num_workers: Option<usize>,
+    wasm_url: &str,
+    bindgen_url: &str,
+    worker_url: &str,
+) -> Result<(), PoolError> {
+    // Derive coordinator and sync_executor URLs from worker_url
+    // e.g., "/pkg/worker.js" -> "/pkg/coordinator.js", "/pkg/sync_executor.js"
+    // TODO: improve this
+
+    use crate::{coordinator::register_coordinator, sync_executor::register_sync_executor};
+    let base_path = worker_url
+        .rsplit_once('/')
+        .map(|(base, _)| base)
+        .unwrap_or("");
+    let coordinator_url = format!("{}/coordinator.js", base_path);
+    let sync_executor_url = format!("{}/sync_executor.js", base_path);
+
+    // Register the coordinator service worker
+    register_coordinator(&coordinator_url).await?;
+
+    // Spawn the SyncExecutor worker
+    register_sync_executor(
+        num_workers,
+        &sync_executor_url,
+        wasm_url,
+        bindgen_url,
+        worker_url,
+    )
+    .await?;
+
+    web_sys::console::log_1(&"Pool initialized in sync mode".into());
+    Ok(())
+}
+
 fn handle_worker_message(
     event: web_sys::MessageEvent,
     workers_ready: &Rc<RefCell<usize>>,
@@ -186,21 +329,17 @@ fn handle_worker_message(
                 let _ = tx.send(Ok(()));
             }
         }
-        WorkerToMain::Result { task_id, data } => {
+        WorkerToMain::Done(chunk_outcome) => {
             POOL.with(|pool| {
+                // TODO: handle errors here?
                 if let Some(ref mut p) = *pool.borrow_mut()
-                    && let Some(tx) = p.pending_tasks.remove(&task_id)
+                    && let Some(handler) = p.result_handler.as_mut()
                 {
-                    let _ = tx.send(Ok(data));
-                }
-            });
-        }
-        WorkerToMain::Error { task_id, msg } => {
-            POOL.with(|pool| {
-                if let Some(ref mut p) = *pool.borrow_mut()
-                    && let Some(tx) = p.pending_tasks.remove(&task_id)
-                {
-                    let _ = tx.send(Err(msg));
+                    if let Some(msg) = chunk_outcome.error {
+                        handler.handle_result(chunk_outcome.chunk_id, Err(msg))
+                    } else {
+                        handler.handle_result(chunk_outcome.chunk_id, Ok(chunk_outcome.data))
+                    }
                 }
             });
         }
@@ -223,7 +362,7 @@ pub fn num_workers() -> usize {
 }
 
 /// Submit a task to a worker and return a receiver for the result
-fn submit_task<F: RegisteredFn>(
+fn submit_chunk<F: RegisteredFn>(
     f: FnEntry<F>,
     data: Vec<u8>,
 ) -> Result<oneshot::Receiver<Result<Vec<u8>, String>>, String> {
@@ -231,23 +370,61 @@ fn submit_task<F: RegisteredFn>(
         let mut pool = pool.borrow_mut();
         let pool = pool.as_mut().ok_or("pool not initialized")?;
 
-        let task_id = pool.next_task_id();
+        let chunk_id = pool.next_chunk_id();
         let (tx, rx) = oneshot::channel();
-        pool.pending_tasks.insert(task_id, tx);
+        let handler = pool
+            .result_handler
+            .as_mut()
+            // TODO: is it possible to accept async jobs in sync mode?
+            .ok_or("pool initialized in sync mode, but called async iterator")?;
+        handler.register_waiter(chunk_id, tx);
 
         let worker_idx = pool.next_worker_idx();
         if let Some(worker) = pool.workers.get(worker_idx) {
             send_to_worker(
                 worker,
-                &MainToWorker::Task {
-                    task_id,
+                &MainToWorker::Chunk {
+                    chunk_id,
                     fn_id: f.id().clone(),
                     data,
+                    #[cfg(feature = "sync-api")]
+                    task_id: None,
                 },
             )?;
         }
 
         Ok(rx)
+    })
+}
+
+/// Submit a task without waiting for the result (sync mode).
+/// Returns the chunk_id for later retrieval.
+#[cfg(feature = "sync-api")]
+pub(crate) fn submit_chunk_sync<F: RegisteredFn>(
+    f: FnEntry<F>,
+    data: Vec<u8>,
+    task_id: u64,
+) -> Result<(), String> {
+    POOL.with(|pool| {
+        let mut pool = pool.borrow_mut();
+        let pool = pool.as_mut().ok_or("pool not initialized")?;
+
+        let chunk_id = pool.next_chunk_id();
+
+        let worker_idx = pool.next_worker_idx();
+        if let Some(worker) = pool.workers.get(worker_idx) {
+            send_to_worker(
+                worker,
+                &MainToWorker::Chunk {
+                    chunk_id,
+                    fn_id: f.id().clone(),
+                    data,
+                    task_id: Some(task_id),
+                },
+            )?;
+        }
+
+        Ok(())
     })
 }
 
@@ -275,7 +452,7 @@ where
     for chunk in chunks {
         let chunk_bytes =
             postcard::to_allocvec(&chunk).map_err(|e| format!("serialize chunk error: {e}"))?;
-        let rx = submit_task::<F>(f.clone(), chunk_bytes)?;
+        let rx = submit_chunk::<F>(f.clone(), chunk_bytes)?;
         receivers.push(rx);
     }
 
@@ -288,4 +465,60 @@ where
     }
 
     Ok(results)
+}
+
+#[cfg(feature = "sync-api")]
+pub(crate) fn execute_par_map_sync<F, I, O>(f: FnEntry<F>, data: &[I]) -> Result<Vec<O>, String>
+where
+    I: serde::Serialize + Clone,
+    O: serde::de::DeserializeOwned,
+    F: RegisteredFn<Input = I, Output = O>,
+{
+    use crate::coordinator::wait_task;
+
+    let num_workers = num_workers();
+
+    if data.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    if num_workers == 0 {
+        return Err("No workers initialized".to_string());
+    }
+
+    let task_id = next_task_id()?;
+
+    let chunk_size = data.len().div_ceil(num_workers);
+    let chunks: Vec<Vec<I>> = data.chunks(chunk_size).map(|c| c.to_vec()).collect();
+    // Register the task in the coordinator
+    register_task(task_id, chunks.len())?;
+
+    // Send all chunks to workers
+    for chunk in chunks {
+        // TODO: unregister the task if something bad happens here?
+        let chunk_bytes =
+            postcard::to_allocvec(&chunk).map_err(|e| format!("serialize chunk error: {e}"))?;
+        submit_chunk_sync::<F>(f.clone(), chunk_bytes, task_id)?;
+    }
+
+    // Block on the coordinator until the task completes
+    let res_chunks = wait_task(task_id)?;
+
+    let mut results = Vec::new();
+    for result_bytes in res_chunks {
+        let chunk_results: Vec<O> =
+            postcard::from_bytes(&result_bytes).map_err(|e| format!("deserialize result: {e}"))?;
+        results.extend(chunk_results);
+    }
+
+    Ok(results)
+}
+
+#[cfg(feature = "sync-api")]
+pub(crate) fn next_task_id() -> Result<u64, String> {
+    POOL.with(|pool| {
+        let mut pool = pool.borrow_mut();
+        let pool = pool.as_mut().ok_or("pool not initialized")?;
+        Ok(pool.next_task_id())
+    })
 }

@@ -1,3 +1,5 @@
+#[cfg(feature = "sync-api")]
+use crate::pool::execute_par_map_sync;
 use crate::{
     pool::execute_par_map,
     registry::{FnEntry, RegisteredFn},
@@ -126,6 +128,23 @@ where
     pub async fn try_collect_vec(self) -> Result<Vec<O>, String> {
         execute_par_map(self.f, self.base.slice).await
     }
+    /// Collect the results of the parallel map operation.
+    ///
+    /// This is a **sync** operation that dispatches work to workers
+    /// and blocks until they all return.
+    ///
+    /// # Panics
+    /// Panics if the worker pool has not been initialized.
+    #[cfg(feature = "sync-api")]
+    pub fn collect_vec_sync(self) -> Vec<O> {
+        execute_par_map_sync(self.f, self.base.slice).expect("parallel map failed")
+    }
+
+    /// Collect results, returning an error on failure instead of panicking
+    #[cfg(feature = "sync-api")]
+    pub fn try_collect_vec_sync(self) -> Result<Vec<O>, String> {
+        execute_par_map_sync(self.f, self.base.slice)
+    }
 }
 
 impl<F, I, O> ParMap<F, IntoIter<I>, O>
@@ -150,6 +169,24 @@ where
     /// Collect results, returning an error on failure instead of panicking
     pub async fn try_collect_vec(self) -> Result<Vec<O>, String> {
         execute_par_map(self.f, &self.base.data).await
+    }
+
+    /// Collect the results of the parallel map operation.
+    ///
+    /// This is a **sync** operation that dispatches work to workers
+    /// and blocks until they all return.
+    ///
+    /// # Panics
+    /// Panics if the worker pool has not been initialized.
+    #[cfg(feature = "sync-api")]
+    pub fn collect_vec_sync(self) -> Vec<O> {
+        execute_par_map_sync(self.f, &self.base.data).expect("parallel map failed")
+    }
+
+    /// Collect results, returning an error on failure instead of panicking
+    #[cfg(feature = "sync-api")]
+    pub fn try_collect_vec_sync(self) -> Result<Vec<O>, String> {
+        execute_par_map_sync(self.f, &self.base.data)
     }
 }
 

@@ -2,7 +2,9 @@
 set -e
 
 echo "Copying JS files from parent crate..."
-cp ../../worker.js .
+cp ../../js/worker.js .
+cp ../../js/coordinator.js .
+cp ../../js/sync_executor.js .
 
 echo "Building WASM..."
 # Use web target for ES modules (workers use dynamic import())

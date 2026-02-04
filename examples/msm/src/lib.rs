@@ -6,9 +6,10 @@ use ark_ec::{
 };
 use ark_ff::{BigInt, Field, Fp, FpConfig, UniformRand};
 use curve_446::{Fr, g1::G1Affine};
-use msm::{msm_wnaf_g1_446, msm_wnaf_g1_446_parallel};
+use msm::{MsmSyncInput, msm_wnaf_g1_446, msm_wnaf_g1_446_parallel, msm_wnaf_g1_446_parallel_sync};
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
+use wasm_par_mq::{PoolMode, execute_async, sync_fn};
 
 mod curve_446;
 mod msm;
@@ -107,9 +108,15 @@ pub async fn init_parallel(
     bindgen_url: &str,
     worker_url: &str,
 ) -> Result<(), JsValue> {
-    rayon_wasm_mq::init_pool(num_workers, wasm_url, bindgen_url, worker_url)
-        .await
-        .map_err(|e| JsValue::from_str(&e.to_string()))
+    wasm_par_mq::init_pool(
+        wasm_par_mq::PoolMode::Async,
+        Some(num_workers),
+        wasm_url,
+        bindgen_url,
+        worker_url,
+    )
+    .await
+    .map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
 #[wasm_bindgen]
@@ -178,4 +185,44 @@ pub async fn run_msm_compare(data: JsValue) -> Result<String, JsValue> {
         "MSM comparison for {} points: {}",
         count, match_status
     ))
+}
+
+// === Sync Executor Mode Functions ===
+
+/// Initialize the parallel execution pool in sync mode
+///
+/// The coordinator.js and sync_executor.js URLs are derived from the worker_url path.
+#[wasm_bindgen]
+pub async fn init_parallel_sync(
+    num_workers: usize,
+    wasm_url: &str,
+    bindgen_url: &str,
+    worker_url: &str,
+) -> Result<(), JsValue> {
+    wasm_par_mq::init_pool(
+        PoolMode::Sync,
+        Some(num_workers),
+        wasm_url,
+        bindgen_url,
+        worker_url,
+    )
+    .await
+    .map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+/// Run MSM using the sync executor (dispatched from main thread)
+#[wasm_bindgen]
+pub async fn run_msm_sync(data: JsValue) -> Result<String, JsValue> {
+    let (bases, scalars): (Vec<SerializableG1Affine>, Vec<SerializableFp>) =
+        serde_wasm_bindgen::from_value(data).map_err(|e| JsValue::from_str(&e.to_string()))?;
+
+    let count = bases.len();
+    let input = MsmSyncInput { bases, scalars };
+
+    let _result: SerializableG1Affine =
+        execute_async(sync_fn!(msm_wnaf_g1_446_parallel_sync), &input)
+            .await
+            .map_err(|e| JsValue::from_str(&e))?;
+
+    Ok(format!("Sync MSM completed for {} points", count))
 }

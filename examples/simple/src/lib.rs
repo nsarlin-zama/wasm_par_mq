@@ -1,6 +1,8 @@
-use rayon_wasm_mq::{ParallelIterator, ParallelSlice, par_fn, register_fn};
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
+use wasm_par_mq::{
+    ParallelIterator, ParallelSlice, PoolMode, execute_async, par_fn, register_fn, sync_fn,
+};
 
 // Set up panic hook for better error messages
 #[wasm_bindgen(start)]
@@ -118,9 +120,15 @@ pub async fn init_parallel(
     bindgen_url: &str,
     worker_url: &str,
 ) -> Result<(), JsValue> {
-    rayon_wasm_mq::init_pool(num_workers, wasm_url, bindgen_url, worker_url)
-        .await
-        .map_err(|e| JsValue::from_str(&e.to_string()))
+    wasm_par_mq::init_pool(
+        PoolMode::Async,
+        Some(num_workers),
+        wasm_url,
+        bindgen_url,
+        worker_url,
+    )
+    .await
+    .map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
 /// Run double_all sequentially in the main thread (for comparison)
@@ -133,4 +141,60 @@ pub fn double_all_sequential(data: Vec<i32>) -> Vec<i32> {
 #[wasm_bindgen]
 pub fn count_primes_sequential(data: Vec<u64>) -> Vec<u64> {
     data.into_iter().map(count_primes_up_to).collect()
+}
+
+// === Sync Executor Mode Functions ===
+// These functions run inside the SyncExecutor worker and use collect_vec_sync()
+// for blocking parallel execution.
+
+/// Double all numbers in parallel (runs in SyncExecutor)
+fn double_all_impl(data: Vec<i32>) -> Vec<i32> {
+    data.par_iter().map(par_fn!(double)).collect_vec_sync()
+}
+register_fn!(double_all_impl, Vec<i32>, Vec<i32>);
+
+/// Count primes in parallel (runs in SyncExecutor)
+fn count_primes_batch_impl(numbers: Vec<u64>) -> Vec<u64> {
+    numbers
+        .par_iter()
+        .map(par_fn!(count_primes_up_to))
+        .collect_vec_sync()
+}
+register_fn!(count_primes_batch_impl, Vec<u64>, Vec<u64>);
+
+/// Double all numbers using the sync executor (dispatched from main thread)
+#[wasm_bindgen]
+pub async fn double_all_sync(data: Vec<i32>) -> Result<Vec<i32>, JsValue> {
+    execute_async(sync_fn!(double_all_impl), &data)
+        .await
+        .map_err(|e| JsValue::from_str(&e))
+}
+
+/// Count primes using the sync executor (dispatched from main thread)
+#[wasm_bindgen]
+pub async fn count_primes_batch_sync(numbers: Vec<u64>) -> Result<Vec<u64>, JsValue> {
+    execute_async(sync_fn!(count_primes_batch_impl), &numbers)
+        .await
+        .map_err(|e| JsValue::from_str(&e))
+}
+
+/// Initialize the parallel execution pool in sync mode
+///
+/// The coordinator.js and sync_executor.js URLs are derived from the worker_url path.
+#[wasm_bindgen]
+pub async fn init_parallel_sync(
+    num_workers: usize,
+    wasm_url: &str,
+    bindgen_url: &str,
+    worker_url: &str,
+) -> Result<(), JsValue> {
+    wasm_par_mq::init_pool(
+        PoolMode::Sync,
+        Some(num_workers),
+        wasm_url,
+        bindgen_url,
+        worker_url,
+    )
+    .await
+    .map_err(|e| JsValue::from_str(&e.to_string()))
 }

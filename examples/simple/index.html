@@ -2,7 +2,7 @@
 <html>
 <head>
     <meta charset="utf-8">
-    <title>rayon_wasm_mq - Simple Example</title>
+    <title>wasm-par-mq - Simple Example</title>
     <style>
         body {
             font-family: system-ui, sans-serif;
@@ -51,7 +51,7 @@
     </style>
 </head>
 <body>
-    <h1>rayon_wasm_mq - Parallel Iterator Example</h1>
+    <h1>wasm-par-mq - Parallel Iterator Example</h1>
 
     <div id="status" class="status-loading">Loading WASM...</div>
 
@@ -65,6 +65,13 @@
                 <option value="4" selected>4 workers</option>
                 <option value="8">8 workers</option>
                 <option value="16">16 workers</option>
+            </select>
+        </label>
+        <label>
+            Mode:
+            <select id="pool-mode">
+                <option value="async" selected>Async</option>
+                <option value="sync">Sync Executor</option>
             </select>
         </label>
         <button id="btn-reinit">Reinitialize Pool</button>
@@ -97,6 +104,7 @@
         <h2>Test: Large Dataset (Simple)</h2>
         <p>Process 10,000 numbers with simple double operation</p>
         <button id="btn-large" disabled>Run Parallel (workers)</button>
+        <button id="btn-large-sync" disabled>Run Sync Executor</button>
         <button id="btn-large-seq" disabled>Run Sequential (main thread)</button>
         <div id="result-large" class="result" hidden></div>
     </div>
@@ -131,6 +139,7 @@
         </label>
         <br><br>
         <button id="btn-primes" disabled>Run Parallel (workers)</button>
+        <button id="btn-primes-sync" disabled>Run Sync Executor</button>
         <button id="btn-primes-seq" disabled>Run Sequential (main thread)</button>
         <div id="result-primes" class="result" hidden></div>
     </div>
@@ -143,14 +152,26 @@
         const workerCountSelect = document.getElementById('worker-count');
         const primeCountSelect = document.getElementById('prime-count');
         const primeMaxSelect = document.getElementById('prime-max');
+        const poolModeSelect = document.getElementById('pool-mode');
+
+        // Read mode and worker count from URL parameters (for persistence across reloads)
+        const urlParams = new URLSearchParams(window.location.search);
+        if (urlParams.has('mode')) {
+            poolModeSelect.value = urlParams.get('mode');
+        }
+        if (urlParams.has('workers')) {
+            workerCountSelect.value = urlParams.get('workers');
+        }
         const buttons = {
             double: document.getElementById('btn-double'),
             square: document.getElementById('btn-square'),
             complex: document.getElementById('btn-complex'),
             large: document.getElementById('btn-large'),
+            largeSync: document.getElementById('btn-large-sync'),
             largeSeq: document.getElementById('btn-large-seq'),
             distance: document.getElementById('btn-distance'),
             primes: document.getElementById('btn-primes'),
+            primesSync: document.getElementById('btn-primes-sync'),
             primesSeq: document.getElementById('btn-primes-seq'),
             reinit: document.getElementById('btn-reinit'),
         };
@@ -164,6 +185,7 @@
         };
 
         let currentWorkerCount = 4;
+        let currentPoolMode = 'async';
 
         function showResult(el, text, isError = false) {
             el.textContent = text;
@@ -171,16 +193,27 @@
             el.classList.toggle('error', isError);
         }
 
-        async function initPool(numWorkers) {
+        async function initPool(numWorkers, mode) {
             currentWorkerCount = numWorkers;
-            poolStatus.textContent = `(${numWorkers} workers)`;
-            status.textContent = 'Starting worker pool...';
-            await wasm_bindgen.init_parallel(
-                numWorkers,
-                './pkg/simple_example_bg.wasm',
-                './pkg/simple_example.js',
-                './worker.js'
-            );
+            currentPoolMode = mode;
+            poolStatus.textContent = `(${numWorkers} workers, ${mode} mode)`;
+            status.textContent = `Starting worker pool (${mode} mode)...`;
+
+            if (mode === 'sync') {
+                await wasm_bindgen.init_parallel_sync(
+                    numWorkers,
+                    './pkg/simple_example_bg.wasm',
+                    './pkg/simple_example.js',
+                    './worker.js'
+                );
+            } else {
+                await wasm_bindgen.init_parallel(
+                    numWorkers,
+                    './pkg/simple_example_bg.wasm',
+                    './pkg/simple_example.js',
+                    './worker.js'
+                );
+            }
             status.textContent = 'Ready! Click a button to test.';
             status.className = 'status-ready';
         }
@@ -193,16 +226,34 @@
 
                 // Initialize the parallel pool
                 const numWorkers = parseInt(workerCountSelect.value, 10);
-                await initPool(numWorkers);
+                const mode = poolModeSelect.value;
+                await initPool(numWorkers, mode);
 
                 // Enable buttons
                 Object.values(buttons).forEach(btn => btn.disabled = false);
+
+                // Disable sync buttons if in async mode (and vice versa for async-only features)
+                updateButtonStates();
 
             } catch (e) {
                 status.textContent = `Error: ${e}`;
                 status.className = 'status-error';
                 console.error(e);
             }
+        }
+
+        function updateButtonStates() {
+            const isSyncMode = currentPoolMode === 'sync';
+            // Sync executor buttons only work in sync mode
+            buttons.largeSync.disabled = !isSyncMode;
+            buttons.primesSync.disabled = !isSyncMode;
+            // Async parallel buttons only work in async mode
+            buttons.large.disabled = isSyncMode;
+            buttons.primes.disabled = isSyncMode;
+            buttons.double.disabled = isSyncMode;
+            buttons.square.disabled = isSyncMode;
+            buttons.complex.disabled = isSyncMode;
+            buttons.distance.disabled = isSyncMode;
         }
 
         // Button handlers
@@ -269,6 +320,26 @@
                 showResult(results.large, `Error: ${e}`, true);
             }
             buttons.large.disabled = false;
+        };
+
+        buttons.largeSync.onclick = async () => {
+            buttons.largeSync.disabled = true;
+            try {
+                const input = Array.from({ length: 10000 }, (_, i) => i + 1);
+                const start = performance.now();
+                const result = await wasm_bindgen.double_all_sync(input);
+                const elapsed = (performance.now() - start).toFixed(2);
+                const sum = result.reduce((a, b) => a + b, 0);
+                showResult(results.large,
+                    `[SYNC EXECUTOR - ${currentWorkerCount} workers]\n` +
+                    `Processed ${result.length} numbers\n` +
+                    `Sum of results: ${sum}\n` +
+                    `Time: ${elapsed}ms`
+                );
+            } catch (e) {
+                showResult(results.large, `Error: ${e}`, true);
+            }
+            buttons.largeSync.disabled = false;
         };
 
         buttons.largeSeq.onclick = () => {
@@ -340,6 +411,30 @@
             buttons.primes.disabled = false;
         };
 
+        buttons.primesSync.onclick = async () => {
+            buttons.primesSync.disabled = true;
+            try {
+                const count = parseInt(primeCountSelect.value, 10);
+                const maxVal = parseInt(primeMaxSelect.value, 10);
+                const input = Array.from({ length: count }, (_, i) =>
+                    BigInt(Math.floor((i + 1) * maxVal / count))
+                );
+                const start = performance.now();
+                const result = await wasm_bindgen.count_primes_batch_sync(input);
+                const elapsed = (performance.now() - start).toFixed(2);
+                const totalPrimes = result.reduce((a, b) => a + b, 0n);
+                showResult(results.primes,
+                    `[SYNC EXECUTOR - ${currentWorkerCount} workers]\n` +
+                    `Processed ${result.length} numbers (max: ${maxVal})\n` +
+                    `Total primes found: ${totalPrimes}\n` +
+                    `Time: ${elapsed}ms`
+                );
+            } catch (e) {
+                showResult(results.primes, `Error: ${e}`, true);
+            }
+            buttons.primesSync.disabled = false;
+        };
+
         buttons.primesSeq.onclick = () => {
             buttons.primesSeq.disabled = true;
             try {
@@ -365,9 +460,10 @@
         };
 
         buttons.reinit.onclick = async () => {
-            // Note: Currently the pool can only be initialized once
-            // This would require a page reload to truly reinitialize
-            alert('Pool reinitialization requires a page reload.\nChange the worker count and refresh the page.');
+            // Reload page with new parameters
+            const mode = poolModeSelect.value;
+            const workers = workerCountSelect.value;
+            window.location.href = `?mode=${mode}&workers=${workers}`;
         };
 
         main();

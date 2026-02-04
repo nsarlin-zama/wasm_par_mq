@@ -1,0 +1,173 @@
+//! Coordinator (Service Worker) client for sync API.
+//!
+//! The coordinator is a Service Worker that tracks task completion and holds
+//! requests until all chunks are done. It's implemented in JavaScript (see js/coordinator.js)
+//! because Service Workers forbid dynamic `import()` which wasm-bindgen requires.
+//!
+//! This module provides:
+//! - Registration of the coordinator from the main thread
+//! - Sync XHR helpers to communicate with the coordinator from the SyncExecutor
+
+use serde_json::json;
+use web_sys::XmlHttpRequest;
+
+use crate::{PoolError, messages::CoordinatorToSyncExecutor};
+
+/// Register the coordinator service worker.
+pub(crate) async fn register_coordinator(coordinator_url: &str) -> Result<(), PoolError> {
+    let window = web_sys::window().ok_or_else(|| {
+        PoolError("no window object (sync mode requires main thread)".to_string())
+    })?;
+
+    let navigator = window.navigator();
+    let service_worker = navigator.service_worker();
+
+    let promise = service_worker.register(coordinator_url);
+
+    wasm_bindgen_futures::JsFuture::from(promise)
+        .await
+        .map_err(|e| PoolError(format!("failed to register coordinator: {e:?}")))?;
+
+    // Wait for the service worker to be ready
+    let ready_promise = service_worker
+        .ready()
+        .map_err(|e| PoolError(format!("failed to get service worker ready promise: {e:?}")))?;
+
+    wasm_bindgen_futures::JsFuture::from(ready_promise)
+        .await
+        .map_err(|e| PoolError(format!("service worker not ready: {e:?}")))?;
+
+    // Wait until the service worker has claimed this page as a client.
+    // The `ready` promise resolves when there's an active worker, but
+    // `clients.claim()` in the activate event may still be pending.
+    // We poll until `navigator.serviceWorker.controller` is set.
+    let mut attempts = 0;
+    const MAX_ATTEMPTS: u32 = 50; // 50 * 20ms = 1 second max
+    while service_worker.controller().is_none() {
+        if attempts >= MAX_ATTEMPTS {
+            return Err(PoolError(
+                "Service worker did not claim this page in time".to_string(),
+            ));
+        }
+        // Sleep for 20ms
+        let promise = js_sys::Promise::new(&mut |resolve, _| {
+            let window = web_sys::window().unwrap();
+            window
+                .set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, 20)
+                .unwrap();
+        });
+        wasm_bindgen_futures::JsFuture::from(promise).await.ok();
+        attempts += 1;
+    }
+
+    web_sys::console::log_1(&"Coordinator service worker registered and controlling page".into());
+    Ok(())
+}
+
+/// Perform a synchronous GET request. Blocks until response is received.
+fn sync_xhr_get(url: &str) -> Result<String, String> {
+    let xhr = XmlHttpRequest::new().map_err(|e| format!("XHR new failed: {e:?}"))?;
+    xhr.open_with_async("GET", url, false)
+        .map_err(|e| format!("XHR open failed: {e:?}"))?;
+    xhr.send().map_err(|e| format!("XHR send failed: {e:?}"))?;
+
+    let status = xhr
+        .status()
+        .map_err(|e| format!("XHR status failed: {e:?}"))?;
+    if status != 200 {
+        if let Ok(Some(message)) = xhr.response_text() {
+            return Err(format!("XHR failed with status {status}: {message}"));
+        } else {
+            return Err(format!("XHR failed with status {status}"));
+        }
+    }
+
+    xhr.response_text()
+        .map_err(|e| format!("failed to get XHR response: {e:?}"))?
+        .ok_or_else(|| "XHR returned no response text".to_string())
+}
+
+/// Perform a synchronous POST request with JSON body. Blocks until response is received.
+fn sync_xhr_post(url: &str, body: &str) -> Result<String, String> {
+    let xhr = XmlHttpRequest::new().map_err(|e| format!("XHR new failed: {e:?}"))?;
+    xhr.open_with_async("POST", url, false)
+        .map_err(|e| format!("XHR open failed: {e:?}"))?;
+    xhr.set_request_header("Content-Type", "application/json")
+        .map_err(|e| format!("XHR set_request_header failed: {e:?}"))?;
+    xhr.send_with_opt_str(Some(body))
+        .map_err(|e| format!("XHR send failed: {e:?}"))?;
+
+    let status = xhr
+        .status()
+        .map_err(|e| format!("XHR status failed: {e:?}"))?;
+    if status != 200 {
+        if let Ok(Some(message)) = xhr.response_text() {
+            return Err(format!("XHR failed with status {status}: {message}"));
+        } else {
+            return Err(format!("XHR failed with status {status}"));
+        }
+    }
+
+    xhr.response_text()
+        .map_err(|e| format!("XHR response_text failed: {e:?}"))?
+        .ok_or_else(|| "XHR returned no response text".to_string())
+}
+
+/// Ping the coordinator to verify it's intercepting requests from this context.
+pub(crate) fn ping_coordinator() -> Result<(), String> {
+    let xhr = XmlHttpRequest::new().map_err(|e| format!("XHR new failed: {e:?}"))?;
+    xhr.open_with_async("GET", "/__wasm_par__/ping", false)
+        .map_err(|e| format!("XHR open failed: {e:?}"))?;
+    xhr.send().map_err(|e| format!("XHR send failed: {e:?}"))?;
+
+    let status = xhr
+        .status()
+        .map_err(|e| format!("XHR status failed: {e:?}"))?;
+
+    // Debug: log ping results
+    web_sys::console::log_1(&format!("Ping coordinator: status {}", status).into());
+
+    if status == 200 {
+        Ok(())
+    } else {
+        Err(format!("Ping failed with status {status}"))
+    }
+}
+
+pub(crate) fn register_task(task_id: u64, num_chunks: usize) -> Result<(), String> {
+    sync_xhr_post(
+        // TODO: define as constant
+        "/__wasm_par__/task",
+        &json!({
+            "task_id": task_id,
+            "num_chunks": num_chunks
+        })
+        .to_string(),
+    )?;
+
+    Ok(())
+}
+
+pub(crate) fn wait_task(task_id: u64) -> Result<Vec<Vec<u8>>, String> {
+    let response = sync_xhr_get(
+        // TODO: define as constant
+        &format!("/__wasm_par__/wait/{}", task_id),
+    )?;
+
+    let parsed: CoordinatorToSyncExecutor = serde_json::from_str(&response)
+        .map_err(|e| format!("Failed to deserialize task {task_id} result: {e}"))?;
+
+    // Sort by chunk_id
+    let mut results = parsed.results;
+    results.sort_by_key(|r| r.chunk_id);
+
+    // Check for errors and propagate the first one
+    for r in &results {
+        if let Some(ref err) = r.error {
+            return Err(format!("Chunk {} failed: {}", r.chunk_id, err));
+        }
+    }
+
+    // If there is no error, return the data in order
+    Ok(results.into_iter().map(|r| r.data).collect())
+}

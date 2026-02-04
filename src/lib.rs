@@ -1,11 +1,17 @@
+#[cfg(feature = "sync-api")]
+pub(crate) mod coordinator;
 pub(crate) mod iterator;
 pub(crate) mod messages;
 pub(crate) mod pool;
 pub(crate) mod registry;
+#[cfg(feature = "sync-api")]
+pub(crate) mod sync_executor;
 pub(crate) mod worker;
 
-pub use iterator::{IntoParallelIterator, IntoIter, Iter, ParMap, ParallelIterator, ParallelSlice};
-pub use pool::{PoolError, init_pool, is_pool_initialized, num_workers};
+pub use iterator::{IntoIter, IntoParallelIterator, Iter, ParMap, ParallelIterator, ParallelSlice};
+pub use pool::{PoolError, PoolMode, init_pool, is_pool_initialized, num_workers};
+#[cfg(feature = "sync-api")]
+pub use sync_executor::{execute_async, start_sync_executor};
 pub use worker::start_worker;
 
 /// Internal module for macro implementation details. Do not use directly.
@@ -17,6 +23,6 @@ pub mod __private {
 
     // Re-export registry internals for macros
     pub use crate::registry::{
-        deserialize_input_chunk, serialize_output_chunk, FnEntry, NewFnEntry, RegisteredFn,
+        FnEntry, NewFnEntry, RegisteredFn, deserialize_input_chunk, serialize_output_chunk,
     };
 }

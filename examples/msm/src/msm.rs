@@ -3,7 +3,7 @@ use web_time::Instant;
 use ark_ec::short_weierstrass::Affine;
 use ark_ec::{AffineRepr, CurveGroup};
 use ark_ff::{AdditiveGroup, BigInteger, Field, Fp, PrimeField};
-use rayon_wasm_mq::{IntoParallelIterator, ParallelIterator, par_fn, register_fn};
+use wasm_par_mq::{IntoParallelIterator, ParallelIterator, par_fn, register_fn};
 use serde::{Deserialize, Serialize};
 
 use crate::curve_446::g1::G1Projective;
@@ -289,7 +289,7 @@ pub async fn msm_wnaf_g1_446_parallel(
     assert_eq!(bases.len(), scalars.len());
 
     // Get number of workers to determine chunking
-    let num_workers = rayon_wasm_mq::num_workers().max(1);
+    let num_workers = wasm_par_mq::num_workers().max(1);
     let chunk_size = bases.len().div_ceil(num_workers);
 
     // Zip bases and scalars, then split into chunks for each worker
@@ -326,3 +326,55 @@ pub async fn msm_wnaf_g1_446_parallel(
     web_sys::console::log_1(&format!("sum: {:#?}", start.elapsed()).into());
     res
 }
+
+/// Input for sync parallel MSM execution (public for use in lib.rs)
+#[derive(Serialize, Deserialize, Clone)]
+pub struct MsmSyncInput {
+    pub bases: Vec<SerializableG1Affine>,
+    pub scalars: Vec<SerializableFp>,
+}
+
+/// Sync version of the parallel MSM that uses collect_vec_sync()
+/// This runs inside the SyncExecutor worker
+pub fn msm_wnaf_g1_446_parallel_sync(input: MsmSyncInput) -> SerializableG1Affine {
+    let bases = input.bases;
+    let scalars = input.scalars;
+
+    // Get number of workers to determine chunking
+    let num_workers = wasm_par_mq::num_workers().max(1);
+    let chunk_size = bases.len().div_ceil(num_workers);
+
+    // Zip bases and scalars, then split into chunks for each worker
+    let start = Instant::now();
+    let inputs: Vec<MsmChunkInput> = bases
+        .chunks(chunk_size)
+        .zip(scalars.chunks(chunk_size))
+        .enumerate()
+        .map(|(chunk_id, (bases, scalars))| MsmChunkInput {
+            bases: bases.to_vec(),
+            scalars: scalars.to_vec(),
+            chunk_id,
+        })
+        .collect();
+    web_sys::console::log_1(&format!("[sync] preproc: {:#?}", start.elapsed()).into());
+
+    // Execute chunks in parallel using sync blocking API
+    let chunk_results: Vec<SerializableG1Affine> = inputs
+        .into_par_iter()
+        .map(par_fn!(msm_chunk_worker))
+        .collect_vec_sync();
+    web_sys::console::log_1(&format!("[sync] msm_chunk: {:#?}", start.elapsed()).into());
+
+    // Sum partial results from each worker
+    let res = chunk_results
+        .into_iter()
+        .map(|r| {
+            let affine: curve_446::g1::G1Affine = r.into();
+            G1Projective::from(affine)
+        })
+        .fold(G1Projective::ZERO, |acc, p| acc + p);
+
+    web_sys::console::log_1(&format!("[sync] sum: {:#?}", start.elapsed()).into());
+    SerializableG1Affine::uncompressed(res.into_affine())
+}
+register_fn!(msm_wnaf_g1_446_parallel_sync, MsmSyncInput, SerializableG1Affine);
