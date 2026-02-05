@@ -11,7 +11,7 @@
 ///
 /// # Example
 /// ```ignore
-/// use rayon_wasm_mq::{ParallelIterator, ParallelSlice, par_fn, register_fn};
+/// use wasm_par_mq::{ParallelIterator, ParallelSlice, par_fn, register_fn};
 /// fn double(x: i32) -> i32 { x * 2 }
 /// register_fn!(double, i32, i32);
 ///
@@ -178,11 +178,11 @@ pub(crate) fn execute(fn_id: FunctionId, data: &[u8]) -> Result<Vec<u8>, String>
 #[macro_export]
 macro_rules! register_fn {
     ($fn:ident, $input:ty, $output:ty) => {
-        ::rayon_wasm_mq::__private::paste! {
+        ::wasm_par_mq::__private::paste! {
             fn [<__handler_ $fn>](data: &[u8]) -> Result<Vec<u8>, String> {
-                let inputs: Vec<$input> = ::rayon_wasm_mq::__private::deserialize_input_chunk(data)?;
+                let inputs: Vec<$input> = ::wasm_par_mq::__private::deserialize_input_chunk(data)?;
                 let outputs: Vec<$output> = inputs.into_iter().map($fn).collect();
-                ::rayon_wasm_mq::__private::serialize_output_chunk(outputs)
+                ::wasm_par_mq::__private::serialize_output_chunk(outputs)
             }
 
             // Create a type with the same name as the function. Since types and values live in
@@ -194,16 +194,16 @@ macro_rules! register_fn {
             #[doc(hidden)]
             #[allow(non_camel_case_types)]
             pub struct $fn {}
-            impl ::rayon_wasm_mq::__private::RegisteredFn for $fn {
+            impl ::wasm_par_mq::__private::RegisteredFn for $fn {
                 type Input = $input;
                 type Output = $output;
                 // TODO: improve uniqueness
                 const NAME: &'static str = stringify!($fn);
             }
 
-            ::rayon_wasm_mq::__private::submit_fn_entry! {
-                ::rayon_wasm_mq::__private::NewFnEntry::new([<__handler_ $fn>],
-                    <$fn as ::rayon_wasm_mq::__private::RegisteredFn>::NAME)
+            ::wasm_par_mq::__private::submit_fn_entry! {
+                ::wasm_par_mq::__private::NewFnEntry::new([<__handler_ $fn>],
+                    <$fn as ::wasm_par_mq::__private::RegisteredFn>::NAME)
             }
         }
     };
@@ -227,6 +227,6 @@ macro_rules! register_fn {
 #[macro_export]
 macro_rules! par_fn {
     ($fn: ident) => {
-        ::rayon_wasm_mq::__private::FnEntry::<$fn>::new()
+        ::wasm_par_mq::__private::FnEntry::<$fn>::new()
     };
 }

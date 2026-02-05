@@ -1,4 +1,4 @@
-use rayon_wasm_mq::{ParallelIterator, ParallelSlice, par_fn, register_fn};
+use wasm_par_mq::{ParallelIterator, ParallelSlice, par_fn, register_fn};
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 
@@ -118,7 +118,7 @@ pub async fn init_parallel(
     bindgen_url: &str,
     worker_url: &str,
 ) -> Result<(), JsValue> {
-    rayon_wasm_mq::init_pool(num_workers, wasm_url, bindgen_url, worker_url)
+    wasm_par_mq::init_pool(num_workers, wasm_url, bindgen_url, worker_url)
         .await
         .map_err(|e| JsValue::from_str(&e.to_string()))
 }

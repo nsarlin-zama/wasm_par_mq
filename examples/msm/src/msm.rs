@@ -3,7 +3,7 @@ use web_time::Instant;
 use ark_ec::short_weierstrass::Affine;
 use ark_ec::{AffineRepr, CurveGroup};
 use ark_ff::{AdditiveGroup, BigInteger, Field, Fp, PrimeField};
-use rayon_wasm_mq::{IntoParallelIterator, ParallelIterator, par_fn, register_fn};
+use wasm_par_mq::{IntoParallelIterator, ParallelIterator, par_fn, register_fn};
 use serde::{Deserialize, Serialize};
 
 use crate::curve_446::g1::G1Projective;
@@ -289,7 +289,7 @@ pub async fn msm_wnaf_g1_446_parallel(
     assert_eq!(bases.len(), scalars.len());
 
     // Get number of workers to determine chunking
-    let num_workers = rayon_wasm_mq::num_workers().max(1);
+    let num_workers = wasm_par_mq::num_workers().max(1);
     let chunk_size = bases.len().div_ceil(num_workers);
 
     // Zip bases and scalars, then split into chunks for each worker

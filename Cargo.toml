@@ -1,5 +1,5 @@
 [package]
-name = "rayon_wasm_mq"
+name = "wasm_par_mq"
 version = "0.1.0"
 edition = "2024"
 
