@@ -59,17 +59,17 @@ pub(crate) async fn register_sync_executor(
     sync_executor_url: &str,
     wasm_url: &str,
     bindgen_url: &str,
-    worker_url: &str,
 ) -> Result<(), PoolError> {
+    web_sys::console::log_1(&"register sync executor".into());
+
     let (ready_tx, ready_rx) = oneshot::channel::<Result<(), String>>();
     let ready_tx = Rc::new(RefCell::new(Some(ready_tx)));
 
     let sync_executor_full_url = format!(
-        "{}?wasm={}&bindgen={}&worker={}&workers={}",
+        "{}?wasm={}&bindgen={}&workers={}",
         sync_executor_url,
         js_sys::encode_uri_component(wasm_url),
         js_sys::encode_uri_component(bindgen_url),
-        js_sys::encode_uri_component(worker_url),
         num_workers.map(|n| n.to_string()).unwrap_or_default(),
     );
 
@@ -158,9 +158,14 @@ fn handle_sync_executor_message(event: web_sys::MessageEvent, ready_tx: &ReadySe
 /// Entry point called from sync_executor.js bootstrap.
 #[wasm_bindgen]
 pub fn start_sync_executor() {
+    use crate::worker::create_worker_url;
+
     let global: DedicatedWorkerGlobalScope = js_sys::global().unchecked_into();
 
-    let (num_workers, wasm_url, bindgen_url, worker_url) = get_params_from_location(&global);
+    let (num_workers, wasm_url, bindgen_url) = get_params_from_location(&global);
+
+    // Create blob URL for compute workers (URLs already absolute from main thread)
+    let worker_url = create_worker_url(&wasm_url, &bindgen_url);
 
     // Initialize the pool with sync result handler
     // We use spawn_local since init_pool_with_handler is async (waits for workers to be ready)
@@ -269,11 +274,11 @@ fn send_to_main(msg: &SyncExecutorToMain) {
 
 /// Extract parameters from the worker's location query params.
 ///
-/// Returns (num_workers, wasm_url, bindgen_url, worker_url).
+/// Returns (num_workers, wasm_url, bindgen_url).
 /// `num_workers` is None if not specified (will auto-detect).
 fn get_params_from_location(
     global: &DedicatedWorkerGlobalScope,
-) -> (Option<usize>, String, String, String) {
+) -> (Option<usize>, String, String) {
     let location = global.location();
     let search = location.search();
     let params = web_sys::UrlSearchParams::new_with_str(&search).expect("valid search string");
@@ -281,12 +286,8 @@ fn get_params_from_location(
     let num_workers = params.get("workers").and_then(|s| s.parse().ok());
     let wasm_url = params.get("wasm").unwrap_or_default();
     let bindgen_url = params.get("bindgen").unwrap_or_default();
-    // Worker URL defaults to "worker.js" relative to current location
-    let worker_url = params
-        .get("worker")
-        .unwrap_or_else(|| "worker.js".to_string());
 
-    (num_workers, wasm_url, bindgen_url, worker_url)
+    (num_workers, wasm_url, bindgen_url)
 }
 
 fn send_to_sync_executor(msg: &MainToSyncExecutor) -> Result<(), String> {

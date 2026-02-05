@@ -1,9 +1,9 @@
 // Minimal worker bootstrap - all logic is in Rust
-const params = new URL(self.location.href).searchParams;
-const wasmUrl = params.get('wasm');
-const bindgenUrl = params.get('bindgen');
+// URLs are injected at runtime via string replacement
+const wasmUrl = "__WASM_URL__";
+const bindgenUrl = "__BINDGEN_URL__";
 
 import(bindgenUrl).then(async (module) => {
     await module.default(wasmUrl);
-    module.start_worker();
+    module.start_worker(new URL(wasmUrl).origin);
 }).catch(e => console.error('Worker init failed:', e));

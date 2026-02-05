@@ -14,21 +14,34 @@ use web_sys::XmlHttpRequest;
 use crate::{PoolError, messages::CoordinatorToSyncExecutor};
 
 /// Register the coordinator service worker.
-pub(crate) async fn register_coordinator(coordinator_url: &str) -> Result<(), PoolError> {
+///
+/// The `scope` parameter defines which pages the service worker can control.
+/// Use `"/"` to control all pages on the site. Note: if the coordinator.js
+/// is served from a subdirectory (e.g., `/pkg/`), your server must send the
+/// `Service-Worker-Allowed: /` header for broader scopes to work.
+// TODO: remove the need for specific header
+pub async fn register_coordinator(coordinator_url: &str, scope: &str) -> Result<(), PoolError> {
+    web_sys::console::log_1(&"register coord".into());
+
     let window = web_sys::window().ok_or_else(|| {
         PoolError("no window object (sync mode requires main thread)".to_string())
     })?;
 
+    web_sys::console::log_1(&"get navigator".into());
     let navigator = window.navigator();
     let service_worker = navigator.service_worker();
 
-    let promise = service_worker.register(coordinator_url);
+    web_sys::console::log_1(&"register coord sw".into());
+    let options = web_sys::RegistrationOptions::new();
+    options.set_scope(scope);
+    let promise = service_worker.register_with_options(coordinator_url, &options);
 
     wasm_bindgen_futures::JsFuture::from(promise)
         .await
         .map_err(|e| PoolError(format!("failed to register coordinator: {e:?}")))?;
 
     // Wait for the service worker to be ready
+    web_sys::console::log_1(&"check coord sw is ready".into());
     let ready_promise = service_worker
         .ready()
         .map_err(|e| PoolError(format!("failed to get service worker ready promise: {e:?}")))?;
@@ -41,9 +54,11 @@ pub(crate) async fn register_coordinator(coordinator_url: &str) -> Result<(), Po
     // The `ready` promise resolves when there's an active worker, but
     // `clients.claim()` in the activate event may still be pending.
     // We poll until `navigator.serviceWorker.controller` is set.
+    web_sys::console::log_1(&"wait coord sw page claim".into());
     let mut attempts = 0;
     const MAX_ATTEMPTS: u32 = 50; // 50 * 20ms = 1 second max
     while service_worker.controller().is_none() {
+        web_sys::console::log_1(&"wait coord sw page claim, attempt {attempts}".into());
         if attempts >= MAX_ATTEMPTS {
             return Err(PoolError(
                 "Service worker did not claim this page in time".to_string(),

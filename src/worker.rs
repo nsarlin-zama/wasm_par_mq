@@ -3,16 +3,26 @@ use crate::messages::WorkerToCoordinator;
 use crate::messages::{ChunkOutcome, MainToWorker, WorkerToMain, from_js, to_js};
 use crate::registry::{self, init_registry};
 
+use std::cell::RefCell;
 use wasm_bindgen::prelude::*;
 use web_sys::{DedicatedWorkerGlobalScope, MessageEvent};
 #[cfg(feature = "sync-api")]
 use web_sys::{Request, RequestInit};
 
+// Store origin for making absolute URLs (workers in blob context can't use relative URLs)
+#[cfg(feature = "sync-api")]
+thread_local! {
+    static ORIGIN: RefCell<String> = const { RefCell::new(String::new()) };
+}
+
 /// Entry point called from worker.js bootstrap.
 /// Sets up message handling for task execution.
 #[wasm_bindgen]
-pub fn start_worker() {
+pub fn start_worker(origin: &str) {
     init_registry();
+
+    #[cfg(feature = "sync-api")]
+    ORIGIN.with(|o| *o.borrow_mut() = origin.to_string());
 
     let global: DedicatedWorkerGlobalScope = js_sys::global().unchecked_into();
 
@@ -22,6 +32,40 @@ pub fn start_worker() {
 
     // Signal ready to parent (main thread or SyncExecutor)
     send_to_main(&WorkerToMain::Ready);
+}
+
+const WORKER_JS_TEMPLATE: &str = include_str!("../js/worker.js");
+
+/// Create a blob URL for the worker script with the given wasm and bindgen URLs embedded.
+pub(crate) fn create_worker_url(wasm_url: &str, bindgen_url: &str) -> String {
+    // Extract origin from wasm_url for absolute API URLs
+    let origin = web_sys::Url::new(wasm_url)
+        .map(|u| u.origin())
+        .unwrap_or_default();
+
+    // Substitute values into the template
+    let js_code = WORKER_JS_TEMPLATE
+        .replace("__WASM_URL__", wasm_url)
+        .replace("__BINDGEN_URL__", bindgen_url)
+        .replace("__ORIGIN__", &origin);
+
+    let prop = web_sys::BlobPropertyBag::new();
+    prop.set_type("application/javascript");
+    let blob = web_sys::Blob::new_with_str_sequence_and_options(
+        &js_sys::Array::of1(&js_code.into()),
+        &prop,
+    )
+    .unwrap();
+    web_sys::Url::create_object_url_with_blob(&blob).unwrap()
+}
+
+/// Resolve a potentially relative URL to an absolute URL using the current location as base.
+pub(crate) fn resolve_url(url: &str) -> String {
+    let window = web_sys::window().expect("no window");
+    let base = window.location().href().expect("no location href");
+    web_sys::Url::new_with_base(url, &base)
+        .map(|u| u.href())
+        .unwrap_or_else(|_| url.to_string())
 }
 
 fn handle_chunk_message(event: MessageEvent) {
@@ -92,11 +136,11 @@ fn signal_done_to_coordinator(task_id: u64, outcome: ChunkOutcome) {
     init.set_method("POST");
     init.set_body(&JsValue::from_str(&body));
 
-    let Ok(request) =
-        Request::new_with_str_and_init("/__wasm_par__/done", &init).inspect_err(|e| {
-            web_sys::console::error_1(&format!("Failed to create request: {e:?}").into())
-        })
-    else {
+    // Use absolute URL (workers in blob context can't use relative URLs)
+    let url = ORIGIN.with(|o| format!("{}/__wasm_par__/done", o.borrow()));
+    let Ok(request) = Request::new_with_str_and_init(&url, &init).inspect_err(|e| {
+        web_sys::console::error_1(&format!("Failed to create request: {e:?}").into())
+    }) else {
         return;
     };
 

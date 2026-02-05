@@ -152,15 +152,13 @@
                 await wasm_bindgen.init_parallel_sync(
                     numWorkers,
                     './pkg/msm_example_bg.wasm',
-                    './pkg/msm_example.js',
-                    './worker.js'
+                    './pkg/msm_example.js'
                 );
             } else {
                 await wasm_bindgen.init_parallel(
                     numWorkers,
                     './pkg/msm_example_bg.wasm',
-                    './pkg/msm_example.js',
-                    './worker.js'
+                    './pkg/msm_example.js'
                 );
             }
             status.textContent = 'Ready! Click a button to test.';

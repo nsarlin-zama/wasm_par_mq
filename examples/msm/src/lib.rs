@@ -106,14 +106,12 @@ pub async fn init_parallel(
     num_workers: usize,
     wasm_url: &str,
     bindgen_url: &str,
-    worker_url: &str,
 ) -> Result<(), JsValue> {
     wasm_par_mq::init_pool(
         wasm_par_mq::PoolMode::Async,
         Some(num_workers),
         wasm_url,
         bindgen_url,
-        worker_url,
     )
     .await
     .map_err(|e| JsValue::from_str(&e.to_string()))
@@ -190,21 +188,17 @@ pub async fn run_msm_compare(data: JsValue) -> Result<String, JsValue> {
 // === Sync Executor Mode Functions ===
 
 /// Initialize the parallel execution pool in sync mode
-///
-/// The coordinator.js and sync_executor.js URLs are derived from the worker_url path.
 #[wasm_bindgen]
 pub async fn init_parallel_sync(
     num_workers: usize,
     wasm_url: &str,
     bindgen_url: &str,
-    worker_url: &str,
 ) -> Result<(), JsValue> {
     wasm_par_mq::init_pool(
         PoolMode::Sync,
         Some(num_workers),
         wasm_url,
         bindgen_url,
-        worker_url,
     )
     .await
     .map_err(|e| JsValue::from_str(&e.to_string()))

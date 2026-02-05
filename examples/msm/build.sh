@@ -1,14 +1,17 @@
 #!/bin/bash
 set -e
 
-echo "Copying JS files from parent crate..."
-cp ../../js/worker.js .
-cp ../../js/coordinator.js .
-cp ../../js/sync_executor.js .
-
 echo "Building WASM..."
 # Use web target for ES modules (workers use dynamic import())
 wasm-pack build --target web --out-dir pkg
+
+echo "Copying JS files..."
+# worker.js is embedded in the WASM (no need to copy)
+# For sync mode:
+# - coordinator.js must be at root for Service Worker scope "/"
+# - sync_executor.js goes with the wasm-pack output
+cp ../../js/coordinator.js .
+cp ../../js/sync_executor.js pkg/
 
 echo ""
 echo "Build complete! To run:"
