@@ -169,8 +169,6 @@ pub fn start_sync_executor() {
 
     // Initialize the pool with sync result handler
     // We use spawn_local since init_pool_with_handler is async (waits for workers to be ready)
-    let wasm_url_clone = wasm_url.clone();
-    let bindgen_url_clone = bindgen_url.clone();
     wasm_bindgen_futures::spawn_local(async move {
         // Wait until the Service Worker is intercepting our requests.
         // When this worker is first created, there's a brief window where it's not
@@ -199,15 +197,7 @@ pub fn start_sync_executor() {
             wasm_bindgen_futures::JsFuture::from(promise).await.ok();
         }
 
-        if let Err(e) = pool::init_pool_with_handler(
-            num_workers,
-            &wasm_url_clone,
-            &bindgen_url_clone,
-            &worker_url,
-            None,
-        )
-        .await
-        {
+        if let Err(e) = pool::init_pool_with_handler(num_workers, &worker_url, None).await {
             web_sys::console::error_1(&format!("Failed to init pool: {e}").into());
             return;
         }
