@@ -164,8 +164,8 @@ stays responsive while the SyncExecutor does the blocking work in the background
 
 #### 3. Initialize in sync mode (JavaScript side)
 
-Sync mode requires two extra JS files next to the wasm-bindgen output:
-`coordinator.js` (the service worker) and `sync_executor.js` (the worker bootstrap).
+Sync mode requires an extra JS file next to the wasm-bindgen output:
+`coordinator.js` (the service worker).
 
 ```javascript
 import init, { init_parallel_sync } from './pkg/your_crate.js';

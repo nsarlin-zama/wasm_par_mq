@@ -173,7 +173,7 @@ pub async fn count_primes_batch_sync(numbers: Vec<u64>) -> Result<Vec<u64>, JsVa
 
 /// Initialize the parallel execution pool in sync mode
 ///
-/// Requires coordinator.js and sync_executor.js alongside the wasm-bindgen output.
+/// Requires coordinator.js alongside the wasm-bindgen output.
 #[wasm_bindgen]
 pub async fn init_parallel_sync(
     num_workers: usize,

@@ -1,19 +1,10 @@
 #[cfg(feature = "sync-api")]
-use crate::messages::WorkerToCoordinator;
+use crate::coordinator::CoordinatorUrl;
 use crate::messages::{ChunkOutcome, MainToWorker, WorkerToMain, from_js, to_js};
 use crate::registry::{self, init_registry};
 
-use std::cell::RefCell;
 use wasm_bindgen::prelude::*;
 use web_sys::{DedicatedWorkerGlobalScope, MessageEvent};
-#[cfg(feature = "sync-api")]
-use web_sys::{Request, RequestInit};
-
-// Store origin for making absolute URLs (workers in blob context can't use relative URLs)
-#[cfg(feature = "sync-api")]
-thread_local! {
-    static ORIGIN: RefCell<String> = const { RefCell::new(String::new()) };
-}
 
 /// Entry point called from worker.js bootstrap.
 /// Sets up message handling for task execution.
@@ -22,7 +13,10 @@ pub fn start_worker(origin: &str) {
     init_registry();
 
     #[cfg(feature = "sync-api")]
-    ORIGIN.with(|o| *o.borrow_mut() = origin.to_string());
+    CoordinatorUrl::set(origin);
+
+    #[cfg(not(feature = "sync-api"))]
+    let _ = origin;
 
     let global: DedicatedWorkerGlobalScope = js_sys::global().unchecked_into();
 
@@ -38,16 +32,10 @@ const WORKER_JS_TEMPLATE: &str = include_str!("../js/worker.js");
 
 /// Create a blob URL for the worker script with the given wasm and bindgen URLs embedded.
 pub(crate) fn create_worker_url(wasm_url: &str, bindgen_url: &str) -> String {
-    // Extract origin from wasm_url for absolute API URLs
-    let origin = web_sys::Url::new(wasm_url)
-        .map(|u| u.origin())
-        .unwrap_or_default();
-
     // Substitute values into the template
     let js_code = WORKER_JS_TEMPLATE
         .replace("__WASM_URL__", wasm_url)
-        .replace("__BINDGEN_URL__", bindgen_url)
-        .replace("__ORIGIN__", &origin);
+        .replace("__BINDGEN_URL__", bindgen_url);
 
     let prop = web_sys::BlobPropertyBag::new();
     prop.set_type("application/javascript");
@@ -100,6 +88,8 @@ fn handle_chunk_message(event: MessageEvent) {
 
     #[cfg(feature = "sync-api")]
     if let Some(task_id) = task_id {
+        use crate::coordinator::signal_done_to_coordinator;
+
         signal_done_to_coordinator(task_id, outcome);
     } else {
         send_to_main(&WorkerToMain::Done(outcome));
@@ -120,40 +110,4 @@ pub(crate) fn send_to_main(msg: &WorkerToMain) {
             web_sys::console::error_1(&format!("Failed to serialize message: {e}").into());
         }
     }
-}
-
-/// Signal to the coordinator that work on a chunk is finished
-#[cfg(feature = "sync-api")]
-fn signal_done_to_coordinator(task_id: u64, outcome: ChunkOutcome) {
-    let req = WorkerToCoordinator { task_id, outcome };
-    let Ok(body) = serde_json::to_string(&req).inspect_err(|e| {
-        web_sys::console::error_1(&format!("Failed to serialize done request: {e}").into());
-    }) else {
-        return;
-    };
-
-    let init = RequestInit::new();
-    init.set_method("POST");
-    init.set_body(&JsValue::from_str(&body));
-
-    // Use absolute URL (workers in blob context can't use relative URLs)
-    let url = ORIGIN.with(|o| format!("{}/__wasm_par__/done", o.borrow()));
-    let Ok(request) = Request::new_with_str_and_init(&url, &init).inspect_err(|e| {
-        web_sys::console::error_1(&format!("Failed to create request: {e:?}").into())
-    }) else {
-        return;
-    };
-
-    if let Err(e) = request.headers().set("Content-Type", "application/json") {
-        web_sys::console::error_1(&format!("Failed to set request header: {e:?}").into());
-        return;
-    }
-
-    wasm_bindgen_futures::spawn_local(async move {
-        let global: DedicatedWorkerGlobalScope = js_sys::global().unchecked_into();
-        let promise = global.fetch_with_request(&request);
-        if let Err(e) = wasm_bindgen_futures::JsFuture::from(promise).await {
-            web_sys::console::error_1(&format!("Failed to signal done: {e:?}").into());
-        }
-    });
 }

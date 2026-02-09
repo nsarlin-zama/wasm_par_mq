@@ -8,10 +8,80 @@
 //! - Registration of the coordinator from the main thread
 //! - Sync XHR helpers to communicate with the coordinator from the SyncExecutor
 
-use serde_json::json;
-use web_sys::XmlHttpRequest;
+use std::cell::RefCell;
 
-use crate::{PoolError, messages::CoordinatorToSyncExecutor};
+use serde_json::json;
+use wasm_bindgen::{JsCast, JsValue};
+use web_sys::{DedicatedWorkerGlobalScope, Request, RequestInit, XmlHttpRequest};
+
+use crate::{
+    PoolError,
+    messages::{ChunkOutcome, CoordinatorToSyncExecutor, WorkerToCoordinator},
+};
+
+thread_local! {
+    static COORDINATOR_URL: RefCell<Option<CoordinatorUrl>> = const { RefCell::new(None) };
+}
+
+/// Store origin at runtime for making absolute URLs (workers in blob context can't use relative URLs)
+pub(crate) struct CoordinatorUrl {
+    origin: String,
+}
+
+impl CoordinatorUrl {
+    const COORDINATOR_PATH: &str = "/__wasm_par__";
+
+    fn with<F, R>(f: F) -> R
+    where
+        F: FnOnce(&Self) -> R,
+    {
+        COORDINATOR_URL.with(|coord| {
+            f(coord
+                .borrow()
+                .as_ref()
+                .expect("coordinator url should be set at this point"))
+        })
+    }
+
+    /// Setup the absolute url for the coordinator service worker.
+    ///
+    /// This needs to be called inside any worker that will have to reach the coordinator
+    /// (ie: sync executor and compute workers)
+    pub(crate) fn set(origin: &str) {
+        COORDINATOR_URL.with(|url| *url.borrow_mut() = Some(Self::new(origin)));
+    }
+
+    fn new(origin: &str) -> Self {
+        Self {
+            origin: origin.to_string(),
+        }
+    }
+
+    /// Build the full url for a given endpoint
+    fn url(endpoint: &str) -> String {
+        Self::with(|coord| format!("{}{}{}", coord.origin, Self::COORDINATOR_PATH, endpoint))
+    }
+
+    /// The url for the /ping endpoint
+    fn ping() -> String {
+        Self::url("/ping")
+    }
+
+    /// The url for the /wait endpoint
+    fn wait(task_id: u64) -> String {
+        Self::url(&format!("{}/{}", "/wait", task_id))
+    }
+
+    /// The url for the /done endpoint
+    fn done() -> String {
+        Self::url("/done")
+    }
+
+    /// The url for the /task endpoint
+    fn task() -> String {
+        Self::url("/task")
+    }
+}
 
 /// Register the coordinator service worker.
 ///
@@ -131,7 +201,8 @@ fn sync_xhr_post(url: &str, body: &str) -> Result<String, String> {
 /// Ping the coordinator to verify it's intercepting requests from this context.
 pub(crate) fn ping_coordinator() -> Result<(), String> {
     let xhr = XmlHttpRequest::new().map_err(|e| format!("XHR new failed: {e:?}"))?;
-    xhr.open_with_async("GET", "/__wasm_par__/ping", false)
+    let url = CoordinatorUrl::ping();
+    xhr.open_with_async("GET", &url, false)
         .map_err(|e| format!("XHR open failed: {e:?}"))?;
     xhr.send().map_err(|e| format!("XHR send failed: {e:?}"))?;
 
@@ -150,9 +221,9 @@ pub(crate) fn ping_coordinator() -> Result<(), String> {
 }
 
 pub(crate) fn register_task(task_id: u64, num_chunks: usize) -> Result<(), String> {
+    let url = CoordinatorUrl::task();
     sync_xhr_post(
-        // TODO: define as constant
-        "/__wasm_par__/task",
+        &url,
         &json!({
             "task_id": task_id,
             "num_chunks": num_chunks
@@ -164,10 +235,8 @@ pub(crate) fn register_task(task_id: u64, num_chunks: usize) -> Result<(), Strin
 }
 
 pub(crate) fn wait_task(task_id: u64) -> Result<Vec<Vec<u8>>, String> {
-    let response = sync_xhr_get(
-        // TODO: define as constant
-        &format!("/__wasm_par__/wait/{}", task_id),
-    )?;
+    let url = CoordinatorUrl::wait(task_id);
+    let response = sync_xhr_get(&url)?;
 
     let parsed: CoordinatorToSyncExecutor = serde_json::from_str(&response)
         .map_err(|e| format!("Failed to deserialize task {task_id} result: {e}"))?;
@@ -185,4 +254,38 @@ pub(crate) fn wait_task(task_id: u64) -> Result<Vec<Vec<u8>>, String> {
 
     // If there is no error, return the data in order
     Ok(results.into_iter().map(|r| r.data).collect())
+}
+
+/// Signal to the coordinator that work on a chunk is finished
+pub(crate) fn signal_done_to_coordinator(task_id: u64, outcome: ChunkOutcome) {
+    let req = WorkerToCoordinator { task_id, outcome };
+    let Ok(body) = serde_json::to_string(&req).inspect_err(|e| {
+        web_sys::console::error_1(&format!("Failed to serialize done request: {e}").into());
+    }) else {
+        return;
+    };
+
+    let init = RequestInit::new();
+    init.set_method("POST");
+    init.set_body(&JsValue::from_str(&body));
+
+    let url = CoordinatorUrl::done();
+    let Ok(request) = Request::new_with_str_and_init(&url, &init).inspect_err(|e| {
+        web_sys::console::error_1(&format!("Failed to create request: {e:?}").into())
+    }) else {
+        return;
+    };
+
+    if let Err(e) = request.headers().set("Content-Type", "application/json") {
+        web_sys::console::error_1(&format!("Failed to set request header: {e:?}").into());
+        return;
+    }
+
+    wasm_bindgen_futures::spawn_local(async move {
+        let global: DedicatedWorkerGlobalScope = js_sys::global().unchecked_into();
+        let promise = global.fetch_with_request(&request);
+        if let Err(e) = wasm_bindgen_futures::JsFuture::from(promise).await {
+            web_sys::console::error_1(&format!("Failed to signal done: {e:?}").into());
+        }
+    });
 }

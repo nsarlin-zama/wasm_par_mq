@@ -23,6 +23,7 @@ use wasm_bindgen::prelude::*;
 use web_sys::{DedicatedWorkerGlobalScope, MessageEvent, Worker};
 
 use crate::PoolError;
+use crate::coordinator::CoordinatorUrl;
 use crate::messages::{self, MainToSyncExecutor, SyncExecutorToMain};
 use crate::pool::{self, ReadySender};
 use crate::registry::{FnEntry, RegisteredFn};
@@ -54,9 +55,36 @@ impl SyncExecutor {
     }
 }
 
+const SYNC_EXECUTOR_JS_TEMPLATE: &str = include_str!("../js/sync_executor.js");
+
+/// Create a blob URL for the sync executor script with the given URLs embedded.
+pub(crate) fn create_sync_executor_url(
+    wasm_url: &str,
+    bindgen_url: &str,
+    num_workers: Option<usize>,
+) -> String {
+    let js_code = SYNC_EXECUTOR_JS_TEMPLATE
+        .replace("__WASM_URL__", wasm_url)
+        .replace("__BINDGEN_URL__", bindgen_url)
+        .replace(
+            "__WORKERS__",
+            &num_workers
+                .map(|n| n.to_string())
+                .unwrap_or(String::from("undefined")),
+        );
+
+    let prop = web_sys::BlobPropertyBag::new();
+    prop.set_type("application/javascript");
+    let blob = web_sys::Blob::new_with_str_sequence_and_options(
+        &js_sys::Array::of1(&js_code.into()),
+        &prop,
+    )
+    .unwrap();
+    web_sys::Url::create_object_url_with_blob(&blob).unwrap()
+}
+
 pub(crate) async fn register_sync_executor(
     num_workers: Option<usize>,
-    sync_executor_url: &str,
     wasm_url: &str,
     bindgen_url: &str,
 ) -> Result<(), PoolError> {
@@ -65,15 +93,9 @@ pub(crate) async fn register_sync_executor(
     let (ready_tx, ready_rx) = oneshot::channel::<Result<(), String>>();
     let ready_tx = Rc::new(RefCell::new(Some(ready_tx)));
 
-    let sync_executor_full_url = format!(
-        "{}?wasm={}&bindgen={}&workers={}",
-        sync_executor_url,
-        js_sys::encode_uri_component(wasm_url),
-        js_sys::encode_uri_component(bindgen_url),
-        num_workers.map(|n| n.to_string()).unwrap_or_default(),
-    );
+    let sync_executor_url = create_sync_executor_url(wasm_url, bindgen_url, num_workers);
 
-    let executor = Worker::new(&sync_executor_full_url)
+    let executor = Worker::new(&sync_executor_url)
         .map_err(|e| PoolError(format!("failed to create SyncExecutor: {e:?}")))?;
 
     // Set up message handler to wait for ready signal
@@ -157,15 +179,20 @@ fn handle_sync_executor_message(event: web_sys::MessageEvent, ready_tx: &ReadySe
 
 /// Entry point called from sync_executor.js bootstrap.
 #[wasm_bindgen]
-pub fn start_sync_executor() {
+// TODO: use Option<u32> for num_workers
+pub fn start_sync_executor(wasm_url: &str, bindgen_url: &str, num_workers: Option<usize>) {
     use crate::worker::create_worker_url;
+
+    let origin = web_sys::Url::new(wasm_url)
+        .map(|u| u.origin())
+        .unwrap_or_default();
+
+    CoordinatorUrl::set(&origin);
 
     let global: DedicatedWorkerGlobalScope = js_sys::global().unchecked_into();
 
-    let (num_workers, wasm_url, bindgen_url) = get_params_from_location(&global);
-
     // Create blob URL for compute workers (URLs already absolute from main thread)
-    let worker_url = create_worker_url(&wasm_url, &bindgen_url);
+    let worker_url = create_worker_url(wasm_url, bindgen_url);
 
     // Initialize the pool with sync result handler
     // We use spawn_local since init_pool_with_handler is async (waits for workers to be ready)
@@ -260,24 +287,6 @@ fn send_to_main(msg: &SyncExecutorToMain) {
             );
         }
     }
-}
-
-/// Extract parameters from the worker's location query params.
-///
-/// Returns (num_workers, wasm_url, bindgen_url).
-/// `num_workers` is None if not specified (will auto-detect).
-fn get_params_from_location(
-    global: &DedicatedWorkerGlobalScope,
-) -> (Option<usize>, String, String) {
-    let location = global.location();
-    let search = location.search();
-    let params = web_sys::UrlSearchParams::new_with_str(&search).expect("valid search string");
-
-    let num_workers = params.get("workers").and_then(|s| s.parse().ok());
-    let wasm_url = params.get("wasm").unwrap_or_default();
-    let bindgen_url = params.get("bindgen").unwrap_or_default();
-
-    (num_workers, wasm_url, bindgen_url)
 }
 
 fn send_to_sync_executor(msg: &MainToSyncExecutor) -> Result<(), String> {
