@@ -49,11 +49,23 @@ pub(crate) fn create_worker_url(wasm_url: &str, bindgen_url: &str) -> String {
 
 /// Resolve a potentially relative URL to an absolute URL using the current location as base.
 pub(crate) fn resolve_url(url: &str) -> String {
-    let window = web_sys::window().expect("no window");
-    let base = window.location().href().expect("no location href");
-    web_sys::Url::new_with_base(url, &base)
-        .map(|u| u.href())
-        .unwrap_or_else(|_| url.to_string())
+    let base = {
+        let global = js_sys::global();
+        js_sys::Reflect::get(&global, &"location".into())
+            .ok()
+            .and_then(|loc| {
+                js_sys::Reflect::get(&loc, &"href".into())
+                    .ok()
+                    .and_then(|href| href.as_string())
+            })
+    };
+
+    match base {
+        Some(base) => web_sys::Url::new_with_base(url, &base)
+            .map(|u| u.href())
+            .unwrap_or_else(|_| url.to_string()),
+        None => url.to_string(),
+    }
 }
 
 fn handle_chunk_message(event: MessageEvent) {
