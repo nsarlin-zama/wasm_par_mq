@@ -1,34 +1,39 @@
 // Coordinator Service Worker
 //
-// Implemented in JavaScript because Service Workers forbid dynamic `import()`,
-// which wasm-bindgen requires. The coordinator only tracks task state and manages
-// HTTP responses, so JavaScript suffices while keeping compute-heavy work in WASM.
+// Implemented in JavaScript rather than Rust to avoid WASM compilation
+// latency on Service Worker startup (browsers may kill and restart SWs at any
+// time). The coordinator only does lightweight coordination (task tracking,
+// JSON parsing, promise resolution) which doesn't benefit from WASM.
 
 const tasks = new Map(); // task_id -> { expected, completed, resolver, results }
 
-self.addEventListener('install', (_event) => {
-    self.skipWaiting();
-});
+export function setupCoordinator() {
+   self.addEventListener('install', (_event) => {
+       self.skipWaiting();
+   });
 
-self.addEventListener('activate', (event) => {
-    event.waitUntil(self.clients.claim());
-});
+   self.addEventListener('activate', (event) => {
+       event.waitUntil(self.clients.claim());
+   });
 
-self.addEventListener('fetch', (event) => {
-    const url = new URL(event.request.url);
-    const pathname = url.pathname;
+   self.addEventListener('fetch', (event) => {
+       const url = new URL(event.request.url);
+       const pathname = url.pathname;
 
-    console.log(`SW fetch: ${event.request.method} ${pathname}`);
+       console.log(`SW fetch: ${event.request.method} ${pathname}`);
 
-    if (!pathname.startsWith('/__wasm_par__/')) {
-        return;
-    }
+       if (!pathname.startsWith('/__wasm_par__/')) {
+           return;
+       }
 
-    const response = handleRequest(event.request, pathname);
-    if (response) {
-        event.respondWith(response);
-    }
-});
+       const response = handleRequest(event.request, pathname);
+       if (response) {
+           event.respondWith(response);
+       }
+   });
+
+   console.log('Coordinator started');
+}
 
 function handleRequest(request, pathname) {
     const method = request.method;
@@ -104,5 +109,3 @@ function jsonResponse(status, body) {
         headers: { 'Content-Type': 'application/json' }
     });
 }
-
-console.log('Coordinator started');

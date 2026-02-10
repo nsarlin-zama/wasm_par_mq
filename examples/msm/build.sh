@@ -7,8 +7,8 @@ wasm-pack build --target web --out-dir pkg
 
 echo "Copying JS files..."
 # worker.js and sync_executor.js are embedded in the WASM (no need to copy)
-# For sync mode, coordinator.js must be at root for Service Worker scope "/"
-cp ../../js/coordinator.js .
+# coordinator.js is imported by sw.js (the user's Service Worker)
+cp ../../js/coordinator.js pkg/
 
 echo ""
 echo "Build complete! To run:"

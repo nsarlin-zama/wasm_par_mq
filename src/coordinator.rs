@@ -1,8 +1,10 @@
 //! Coordinator (Service Worker) client for sync API.
 //!
-//! The coordinator is a Service Worker that tracks task completion and holds
-//! requests until all chunks are done. It's implemented in JavaScript (see js/coordinator.js)
-//! because Service Workers forbid dynamic `import()` which wasm-bindgen requires.
+//! The coordinator is a Service Worker that tracks task completion and holds requests until all
+//! chunks are done. The actual service worker logic is implemented in JavaScript
+//! (`js/coordinator.js`) and exported as `setupCoordinator()` — end users import it into their
+//! own Service Worker file. This Rust module provides the client side: registering the SW and
+//! communicating with it via synchronous XHR.
 //!
 //! This module provides:
 //! - Registration of the coordinator from the main thread
@@ -84,13 +86,7 @@ impl CoordinatorUrl {
 }
 
 /// Register the coordinator service worker.
-///
-/// The `scope` parameter defines which pages the service worker can control.
-/// Use `"/"` to control all pages on the site. Note: if the coordinator.js
-/// is served from a subdirectory (e.g., `/pkg/`), your server must send the
-/// `Service-Worker-Allowed: /` header for broader scopes to work.
-// TODO: remove the need for specific header
-pub async fn register_coordinator(coordinator_url: &str, scope: &str) -> Result<(), PoolError> {
+pub async fn register_coordinator(coordinator_url: &str) -> Result<(), PoolError> {
     web_sys::console::log_1(&"register coord".into());
 
     let window = web_sys::window().ok_or_else(|| {
@@ -103,7 +99,8 @@ pub async fn register_coordinator(coordinator_url: &str, scope: &str) -> Result<
 
     web_sys::console::log_1(&"register coord sw".into());
     let options = web_sys::RegistrationOptions::new();
-    options.set_scope(scope);
+    // The coordinator is defined as a "module" service worker that can be embedded by the end-user in its own code.
+    options.set_type("module");
     let promise = service_worker.register_with_options(coordinator_url, &options);
 
     wasm_bindgen_futures::JsFuture::from(promise)

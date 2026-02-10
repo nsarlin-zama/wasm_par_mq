@@ -162,20 +162,38 @@ pub async fn double_all_sync(data: Vec<i32>) -> Result<Vec<i32>, JsValue> {
 From JavaScript, this is called like any other async WASM export — the main thread
 stays responsive while the SyncExecutor does the blocking work in the background.
 
-#### 3. Initialize in sync mode (JavaScript side)
+#### 3. Deploy the Coordinator Service Worker
 
-Sync mode requires an extra JS file next to the wasm-bindgen output:
-`coordinator.js` (the service worker).
+Sync mode uses a Service Worker to coordinate blocking XHR. You need to create a
+small Service Worker file at the **root** of your origin (so its scope covers all
+requests from your page).
+
+Create a `sw.js` at your origin root:
+
+```javascript
+// sw.js
+import { setupCoordinator } from './pkg/coordinator.js';
+setupCoordinator();
+```
+
+`coordinator.js` ships with the npm package (or can be copied from `js/coordinator.js`
+in this repository). It must be served at the path you import from above.
+
+**Bundler users** (Vite, webpack, etc.): the bundler resolves the import, so
+`coordinator.js` is inlined automatically — no extra file to deploy.
+
+**Static file users**: copy `coordinator.js` next to your wasm-bindgen output
+(e.g. into `pkg/`) and adjust the import path in `sw.js` accordingly.
+
+#### 4. Initialize in sync mode (JavaScript side)
 
 ```javascript
 import init, { init_parallel_sync } from './pkg/your_crate.js';
 
 await init();
-await init_parallel_sync(4, './pkg/your_crate_bg.wasm', './pkg/your_crate.js');
+// The coordinator_url must point to the SW file created above.
+await init_parallel_sync(4, './pkg/your_crate_bg.wasm', './pkg/your_crate.js', '/sw.js');
 ```
-
-The Coordinator service worker must be served from the origin root so that its scope
-covers all requests.
 
 ## API
 
@@ -201,4 +219,3 @@ See the `examples/` directory:
 
 - **simple/** - Basic parallel operations (double, square, prime counting)
 - **msm/** - Multi-scalar multiplication for cryptographic applications
-

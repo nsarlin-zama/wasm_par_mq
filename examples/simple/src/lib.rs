@@ -172,15 +172,19 @@ pub async fn count_primes_batch_sync(numbers: Vec<u64>) -> Result<Vec<u64>, JsVa
 }
 
 /// Initialize the parallel execution pool in sync mode
-///
-/// Requires coordinator.js alongside the wasm-bindgen output.
 #[wasm_bindgen]
 pub async fn init_parallel_sync(
     num_workers: usize,
     wasm_url: &str,
     bindgen_url: &str,
+    coordinator_url: &str,
 ) -> Result<(), JsValue> {
-    wasm_par_mq::init_pool(PoolMode::Sync, Some(num_workers), wasm_url, bindgen_url)
-        .await
-        .map_err(|e| JsValue::from_str(&e.to_string()))
+    wasm_par_mq::init_pool(
+        PoolMode::Sync { coordinator_url },
+        Some(num_workers),
+        wasm_url,
+        bindgen_url,
+    )
+    .await
+    .map_err(|e| JsValue::from_str(&e.to_string()))
 }

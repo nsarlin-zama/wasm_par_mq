@@ -203,7 +203,8 @@
                 await wasm_bindgen.init_parallel_sync(
                     numWorkers,
                     './pkg/simple_example_bg.wasm',
-                    './pkg/simple_example.js'
+                    './pkg/simple_example.js',
+                    '/sw.js'
                 );
             } else {
                 await wasm_bindgen.init_parallel(

@@ -193,9 +193,10 @@ pub async fn init_parallel_sync(
     num_workers: usize,
     wasm_url: &str,
     bindgen_url: &str,
+    coordinator_url: &str,
 ) -> Result<(), JsValue> {
     wasm_par_mq::init_pool(
-        PoolMode::Sync,
+        PoolMode::Sync { coordinator_url },
         Some(num_workers),
         wasm_url,
         bindgen_url,

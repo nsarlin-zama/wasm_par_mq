@@ -55,7 +55,7 @@ impl std::error::Error for PoolError {}
 
 /// Execution mode for the worker pool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PoolMode {
+pub enum PoolMode<'a> {
     /// Async mode: workers are spawned directly from the main thread.
     /// Results are delivered via async/await.
     Async,
@@ -63,7 +63,7 @@ pub enum PoolMode {
     /// Enables blocking `collect_vec_sync()` calls.
     /// Requires a coordinator (service worker) to be registered.
     #[cfg(feature = "sync-api")]
-    Sync,
+    Sync { coordinator_url: &'a str },
 }
 
 /// How results are delivered to the caller
@@ -145,8 +145,8 @@ impl WorkerPool {
 /// Initialize the parallel execution pool.
 ///
 /// The compute workers are automatically embedded (no need to serve worker.js).
-/// For sync mode, `coordinator.js` must be served alongside the wasm-bindgen output (it is derived
-/// from `bindgen_url`'s directory).
+/// For sync mode, the user must deploy a Service Worker that calls `setupCoordinator()`
+/// (exported from `coordinator.js`). The `coordinator_url` points to that SW file.
 ///
 /// # Arguments
 /// * `mode` - `Async` for async/await results, `Sync` for blocking `collect_vec_sync()`.
@@ -162,10 +162,10 @@ impl WorkerPool {
 /// init_pool(PoolMode::Async, None, "/pkg/app_bg.wasm", "/pkg/app.js").await?;
 ///
 /// // Sync mode - requires to copy coordinator.js
-/// init_pool(PoolMode::Sync, Some(4), "/pkg/app_bg.wasm", "/pkg/app.js").await?;
+/// init_pool(PoolMode::Sync('/sw.js'), Some(4), "/pkg/app_bg.wasm", "/pkg/app.js").await?;
 /// ```
 pub async fn init_pool(
-    mode: PoolMode,
+    mode: PoolMode<'_>,
     num_workers: Option<usize>,
     wasm_url: &str,
     bindgen_url: &str,
@@ -181,7 +181,9 @@ pub async fn init_pool(
             init_pool_with_handler(num_workers, &worker_url, Some(AsyncResultHandler::new())).await
         }
         #[cfg(feature = "sync-api")]
-        PoolMode::Sync => init_pool_sync(num_workers, &wasm_url, &bindgen_url).await,
+        PoolMode::Sync { coordinator_url } => {
+            init_pool_sync(num_workers, &wasm_url, &bindgen_url, coordinator_url).await
+        }
     }
 }
 
@@ -268,20 +270,12 @@ async fn init_pool_sync(
     num_workers: Option<usize>,
     wasm_url: &str,
     bindgen_url: &str,
+    coordinator_url: &str,
 ) -> Result<(), PoolError> {
     use crate::{coordinator::register_coordinator, sync_executor::register_sync_executor};
 
-    // Derive base paths from bindgen_url
-    // e.g., "http://localhost:8080/pkg/app.js" -> origin "http://localhost:8080", pkg_path "http://localhost:8080/pkg"
-    let url =
-        web_sys::Url::new(bindgen_url).map_err(|_| PoolError("invalid bindgen_url".into()))?;
-    let origin = url.origin();
-
-    // coordinator.js must be at origin root for Service Worker scope "/"
-    let coordinator_url = format!("{}/coordinator.js", origin);
-
     // Register the coordinator service worker
-    register_coordinator(&coordinator_url, "/").await?;
+    register_coordinator(coordinator_url).await?;
 
     register_sync_executor(num_workers, wasm_url, bindgen_url).await?;
 
