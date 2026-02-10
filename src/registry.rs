@@ -33,7 +33,6 @@ use std::marker::PhantomData;
 ///
 /// Even if this type is Serialize, it should not be shared between different compiled binaries
 #[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
-// Using the name as register key allows to print meaningful errors
 pub(crate) struct FunctionId(Cow<'static, str>);
 
 impl FunctionId {
@@ -47,9 +46,15 @@ impl FunctionId {
 type ErasedChunkFn = Box<dyn Fn(&[u8]) -> Result<Vec<u8>, String>>;
 
 /// A function entry that will be inserted in the registry.
-// Needs to be const constructible
+// Needs to be const constructible because the registry is populated with `inventory`
 pub struct NewFnEntry {
-    fn_id: FunctionId,
+    // In theory, there are a few solutions to create a new ID:
+    // - the `stringify!` macro, but it is not unique
+    // - TypeId, but it is opaque (worse for debug) and not serializable
+    // - type_name, which is unique and user friendly.
+    // However type_name is not const as of rust 1.93, so instead of the name we store a function
+    // pointer that can be called later at runtime.
+    name_fn: fn() -> &'static str,
     handler: fn(&[u8]) -> Result<Vec<u8>, String>,
 }
 
@@ -58,11 +63,11 @@ impl NewFnEntry {
     ///
     /// SHOULD NOT be called directly, use the [`register_fn!`] macro
     // Made pub because it will be called in the macro that lives in user code.
-    pub const fn new(handler: fn(&[u8]) -> Result<Vec<u8>, String>, name: &'static str) -> Self {
-        Self {
-            fn_id: FunctionId::from_name(name),
-            handler,
-        }
+    pub const fn new(
+        handler: fn(&[u8]) -> Result<Vec<u8>, String>,
+        name_fn: fn() -> &'static str,
+    ) -> Self {
+        Self { name_fn, handler }
     }
 }
 
@@ -77,10 +82,9 @@ impl<F: RegisteredFn> FnEntry<F> {
     /// Returns the associated entry for an already registered function.
     ///
     /// SHOULD NOT be called directly, use the [`par_fn!`] macro
-    // Made pub because it will be called in the macro that lives in user code.
     pub fn new() -> Self {
         Self {
-            fn_id: FunctionId::from_name(F::NAME),
+            fn_id: FunctionId::from_name(F::name()),
             _phantom: PhantomData,
         }
     }
@@ -112,7 +116,10 @@ impl<F> Clone for FnEntry<F> {
 pub trait RegisteredFn {
     type Input;
     type Output;
-    const NAME: &'static str;
+
+    fn name() -> &'static str {
+        std::any::type_name::<Self>()
+    }
 }
 
 /// Deserialize as a Vec of items
@@ -150,7 +157,10 @@ pub(crate) fn init_registry() {
         // using wasm-bindgen, ctors are handled automatically, so no manual call is needed. Calling
         // it twice could be dangerous if other dependencies add non-idempotent ctors.
         for entry in inventory::iter::<NewFnEntry> {
-            registry.insert(entry.fn_id.clone(), Box::new(entry.handler));
+            registry.insert(
+                FunctionId::from_name((entry.name_fn)()),
+                Box::new(entry.handler),
+            );
         }
     });
 }
@@ -197,13 +207,11 @@ macro_rules! register_fn {
             impl $crate::__private::RegisteredFn for $fn {
                 type Input = $input;
                 type Output = $output;
-                // TODO: improve uniqueness
-                const NAME: &'static str = stringify!($fn);
             }
 
             $crate::__private::submit_fn_entry! {
                 $crate::__private::NewFnEntry::new([<__handler_ $fn>],
-                    <$fn as $crate::__private::RegisteredFn>::NAME)
+                    <$fn as $crate::__private::RegisteredFn>::name)
             }
         }
     };
