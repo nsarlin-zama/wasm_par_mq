@@ -100,6 +100,20 @@ function handleRequest(request, pathname) {
         });
     }
 
+    // (from sync executor) cancel a registered task
+    if (method === 'GET' && pathname.startsWith('/__wasm_par__/cancel/')) {
+        const task_id = parseInt(pathname.split('/').pop(), 10);
+        const task = tasks.get(task_id);
+
+        if (!task) {
+            return Promise.resolve(jsonResponse(404, { message: 'Task not found' }));
+        }
+
+        tasks.delete(task_id);
+        return Promise.resolve(jsonResponse(200, {}));
+    }
+
+
     return Promise.resolve(jsonResponse(404, { message: 'Not found' }));
 }
 

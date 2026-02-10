@@ -80,6 +80,11 @@ impl CoordinatorUrl {
     fn task() -> String {
         Self::url("/task")
     }
+
+    /// The url for the /cancel endpoint
+    fn cancel(task_id: u64) -> String {
+        Self::url(&format!("{}/{}", "/cancel", task_id))
+    }
 }
 
 /// Register the coordinator service worker.
@@ -245,6 +250,11 @@ pub(crate) fn wait_task(task_id: u64) -> Result<Vec<Vec<u8>>, String> {
 
     // If there is no error, return the data in order
     Ok(results.into_iter().map(|r| r.data).collect())
+}
+
+pub(crate) fn cancel_task(task_id: u64) -> Result<(), String> {
+    let url = CoordinatorUrl::cancel(task_id);
+    sync_xhr_get(&url).map(|_| ())
 }
 
 /// Signal to the coordinator that work on a chunk is finished

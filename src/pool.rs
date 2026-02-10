@@ -469,7 +469,7 @@ where
     O: serde::de::DeserializeOwned,
     F: RegisteredFn<Input = I, Output = O>,
 {
-    use crate::coordinator::wait_task;
+    use crate::coordinator::{cancel_task, wait_task};
 
     let num_workers = num_workers();
 
@@ -490,10 +490,13 @@ where
 
     // Send all chunks to workers
     for chunk in chunks {
-        // TODO: unregister the task if something bad happens here?
-        let chunk_bytes =
-            postcard::to_allocvec(&chunk).map_err(|e| format!("serialize chunk error: {e}"))?;
-        submit_chunk_sync::<F>(f.clone(), chunk_bytes, task_id)?;
+        let chunk_res = postcard::to_allocvec(&chunk)
+            .map_err(|e| format!("serialize chunk error: {e}"))
+            .and_then(|chunk_bytes| submit_chunk_sync::<F>(f.clone(), chunk_bytes, task_id));
+        if let Err(e) = chunk_res {
+            cancel_task(task_id)?;
+            return Err(e);
+        }
     }
 
     // Block on the coordinator until the task completes
