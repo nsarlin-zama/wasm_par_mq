@@ -40,19 +40,6 @@ fn get_hardware_concurrency() -> usize {
     4
 }
 
-/// Error type for pool operations
-#[derive(Debug, Clone)]
-// TODO: keep this?
-pub struct PoolError(pub String);
-
-impl std::fmt::Display for PoolError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.0)
-    }
-}
-
-impl std::error::Error for PoolError {}
-
 /// Execution mode for the worker pool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PoolMode<'a> {
@@ -169,7 +156,7 @@ pub async fn init_pool(
     num_workers: Option<usize>,
     wasm_url: &str,
     bindgen_url: &str,
-) -> Result<(), PoolError> {
+) -> Result<(), String> {
     // Resolve relative URLs to absolute - required because blob URL workers
     // cannot resolve relative imports
     let wasm_url = resolve_url(wasm_url);
@@ -194,14 +181,14 @@ pub(crate) async fn init_pool_with_handler(
     num_workers: Option<usize>,
     worker_url: &str,
     result_handler: Option<AsyncResultHandler>,
-) -> Result<(), PoolError> {
+) -> Result<(), String> {
     init_registry();
 
     let num_workers = num_workers.unwrap_or_else(get_hardware_concurrency);
 
     POOL.with(|pool| {
         if pool.borrow().is_some() {
-            return Err(PoolError("pool already initialized".to_string()));
+            return Err("pool already initialized".to_string());
         }
         *pool.borrow_mut() = Some(WorkerPool::new(result_handler));
         Ok(())
@@ -213,8 +200,8 @@ pub(crate) async fn init_pool_with_handler(
 
     for i in 0..num_workers {
         // worker_url is a blob URL with wasm/bindgen URLs already embedded
-        let worker = Worker::new(worker_url)
-            .map_err(|e| PoolError(format!("failed to create worker: {e:?}")))?;
+        let worker =
+            Worker::new(worker_url).map_err(|e| format!("failed to create worker: {e:?}"))?;
 
         // Set up message handler
         let workers_ready = workers_ready.clone();
@@ -253,8 +240,8 @@ pub(crate) async fn init_pool_with_handler(
     // Wait for all workers to be ready
     ready_rx
         .await
-        .map_err(|_| PoolError("worker channel closed".to_string()))?
-        .map_err(|e| PoolError(format!("worker init failed: {e}")))?;
+        .map_err(|_| "worker channel closed".to_string())?
+        .map_err(|e| format!("worker init failed: {e}"))?;
 
     web_sys::console::log_1(&format!("Pool initialized with {} workers", num_workers).into());
 
@@ -271,7 +258,7 @@ async fn init_pool_sync(
     wasm_url: &str,
     bindgen_url: &str,
     coordinator_url: &str,
-) -> Result<(), PoolError> {
+) -> Result<(), String> {
     use crate::{coordinator::register_coordinator, sync_executor::register_sync_executor};
 
     // Register the coordinator service worker
@@ -288,7 +275,7 @@ pub async fn init_pool_sync_executor_only(
     num_workers: Option<usize>,
     wasm_url: &str,
     bindgen_url: &str,
-) -> Result<(), PoolError> {
+) -> Result<(), String> {
     use crate::sync_executor::register_sync_executor;
 
     register_sync_executor(num_workers, wasm_url, bindgen_url).await?;

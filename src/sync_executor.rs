@@ -22,7 +22,6 @@ use futures::channel::oneshot;
 use wasm_bindgen::prelude::*;
 use web_sys::{DedicatedWorkerGlobalScope, MessageEvent, Worker};
 
-use crate::PoolError;
 use crate::coordinator::CoordinatorUrl;
 use crate::messages::{self, MainToSyncExecutor, SyncExecutorToMain};
 use crate::pool::{self, ReadySender};
@@ -87,7 +86,7 @@ pub(crate) async fn register_sync_executor(
     num_workers: Option<usize>,
     wasm_url: &str,
     bindgen_url: &str,
-) -> Result<(), PoolError> {
+) -> Result<(), String> {
     web_sys::console::log_1(&"register sync executor".into());
 
     let (ready_tx, ready_rx) = oneshot::channel::<Result<(), String>>();
@@ -96,7 +95,7 @@ pub(crate) async fn register_sync_executor(
     let sync_executor_url = create_sync_executor_url(wasm_url, bindgen_url, num_workers);
 
     let executor = Worker::new(&sync_executor_url)
-        .map_err(|e| PoolError(format!("failed to create SyncExecutor: {e:?}")))?;
+        .map_err(|e| format!("failed to create SyncExecutor: {e:?}"))?;
 
     // Set up message handler to wait for ready signal
     let ready_tx = ready_tx.clone();
@@ -128,8 +127,8 @@ pub(crate) async fn register_sync_executor(
     // Wait for SyncExecutor to be ready
     ready_rx
         .await
-        .map_err(|_| PoolError("SyncExecutor channel closed".to_string()))?
-        .map_err(|e| PoolError(format!("SyncExecutor init failed: {e}")))?;
+        .map_err(|_| "SyncExecutor channel closed".to_string())?
+        .map_err(|e| format!("SyncExecutor init failed: {e}"))?;
 
     Ok(())
 }

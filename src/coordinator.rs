@@ -16,10 +16,7 @@ use serde_json::json;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{DedicatedWorkerGlobalScope, Request, RequestInit, XmlHttpRequest};
 
-use crate::{
-    PoolError,
-    messages::{ChunkOutcome, CoordinatorToSyncExecutor, WorkerToCoordinator},
-};
+use crate::messages::{ChunkOutcome, CoordinatorToSyncExecutor, WorkerToCoordinator};
 
 thread_local! {
     static COORDINATOR_URL: RefCell<Option<CoordinatorUrl>> = const { RefCell::new(None) };
@@ -86,11 +83,11 @@ impl CoordinatorUrl {
 }
 
 /// Register the coordinator service worker.
-pub async fn register_coordinator(coordinator_url: &str) -> Result<(), PoolError> {
+pub async fn register_coordinator(coordinator_url: &str) -> Result<(), String> {
     web_sys::console::log_1(&"register coord".into());
 
     let window = web_sys::window().ok_or_else(|| {
-        PoolError("no window object (sync mode requires main thread)".to_string())
+        "no window object (sync mode requires main thread)".to_string()
     })?;
 
     web_sys::console::log_1(&"get navigator".into());
@@ -105,17 +102,17 @@ pub async fn register_coordinator(coordinator_url: &str) -> Result<(), PoolError
 
     wasm_bindgen_futures::JsFuture::from(promise)
         .await
-        .map_err(|e| PoolError(format!("failed to register coordinator: {e:?}")))?;
+        .map_err(|e| format!("failed to register coordinator: {e:?}"))?;
 
     // Wait for the service worker to be ready
     web_sys::console::log_1(&"check coord sw is ready".into());
     let ready_promise = service_worker
         .ready()
-        .map_err(|e| PoolError(format!("failed to get service worker ready promise: {e:?}")))?;
+        .map_err(|e| format!("failed to get service worker ready promise: {e:?}"))?;
 
     wasm_bindgen_futures::JsFuture::from(ready_promise)
         .await
-        .map_err(|e| PoolError(format!("service worker not ready: {e:?}")))?;
+        .map_err(|e| format!("service worker not ready: {e:?}"))?;
 
     // Wait until the service worker has claimed this page as a client.
     // The `ready` promise resolves when there's an active worker, but
@@ -127,9 +124,9 @@ pub async fn register_coordinator(coordinator_url: &str) -> Result<(), PoolError
     while service_worker.controller().is_none() {
         web_sys::console::log_1(&"wait coord sw page claim, attempt {attempts}".into());
         if attempts >= MAX_ATTEMPTS {
-            return Err(PoolError(
+            return Err(
                 "Service worker did not claim this page in time".to_string(),
-            ));
+            );
         }
         // Sleep for 20ms
         let promise = js_sys::Promise::new(&mut |resolve, _| {

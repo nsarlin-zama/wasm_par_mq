@@ -11,7 +11,7 @@ pub(crate) mod worker;
 pub use iterator::{IntoIter, IntoParallelIterator, Iter, ParMap, ParallelIterator, ParallelSlice};
 #[cfg(feature = "sync-api")]
 pub use pool::init_pool_sync_executor_only;
-pub use pool::{PoolError, PoolMode, init_pool, is_pool_initialized, num_workers};
+pub use pool::{PoolMode, init_pool, is_pool_initialized, num_workers};
 #[cfg(feature = "sync-api")]
 pub use sync_executor::{execute_async, start_sync_executor};
 pub use worker::start_worker;
