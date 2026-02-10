@@ -323,6 +323,15 @@ fn handle_worker_message(
                     } else {
                         handler.handle_result(chunk_outcome.chunk_id, Ok(chunk_outcome.data))
                     }
+                } else {
+                    // Not a lot to do here appart from logging
+                    web_sys::console::warn_1(
+                        &format!(
+                            "Pool: dropping result for chunk {}, no handler available",
+                            chunk_outcome.chunk_id
+                        )
+                        .into(),
+                    );
                 }
             });
         }
@@ -358,8 +367,11 @@ fn submit_chunk<F: RegisteredFn>(
         let handler = pool
             .result_handler
             .as_mut()
-            // TODO: is it possible to accept async jobs in sync mode?
-            .ok_or("pool initialized in sync mode, but called async iterator")?;
+            // Async submission requires result_handler (oneshot channels).
+            // In sync mode, results go through the coordinator instead; mixing is not supported.
+            // Maybe at some point we could add some static typing tricks to check that they are
+            // not mixed but it would require a larger refactor.
+            .ok_or("pool initialized in sync mode, but called async API (collect_vec). Use collect_vec_sync instead.")?;
         handler.register_waiter(chunk_id, tx);
 
         let worker_idx = pool.next_worker_idx();

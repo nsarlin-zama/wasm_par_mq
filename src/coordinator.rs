@@ -86,9 +86,8 @@ impl CoordinatorUrl {
 pub async fn register_coordinator(coordinator_url: &str) -> Result<(), String> {
     web_sys::console::log_1(&"register coord".into());
 
-    let window = web_sys::window().ok_or_else(|| {
-        "no window object (sync mode requires main thread)".to_string()
-    })?;
+    let window = web_sys::window()
+        .ok_or_else(|| "no window object (sync mode requires main thread)".to_string())?;
 
     web_sys::console::log_1(&"get navigator".into());
     let navigator = window.navigator();
@@ -124,9 +123,7 @@ pub async fn register_coordinator(coordinator_url: &str) -> Result<(), String> {
     while service_worker.controller().is_none() {
         web_sys::console::log_1(&"wait coord sw page claim, attempt {attempts}".into());
         if attempts >= MAX_ATTEMPTS {
-            return Err(
-                "Service worker did not claim this page in time".to_string(),
-            );
+            return Err("Service worker did not claim this page in time".to_string());
         }
         // Sleep for 20ms
         let promise = js_sys::Promise::new(&mut |resolve, _| {
