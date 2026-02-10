@@ -22,18 +22,18 @@ thread_local! {
 }
 
 /// Get the number of logical CPUs via `navigator.hardwareConcurrency`.
-fn get_hardware_concurrency() -> usize {
+fn get_hardware_concurrency() -> u32 {
     let global = js_sys::global();
 
     // Try with Window (main thread)
     if let Ok(window) = global.clone().dyn_into::<web_sys::Window>() {
-        return window.navigator().hardware_concurrency() as usize;
+        return window.navigator().hardware_concurrency() as u32;
     }
 
     // Try with DedicatedWorkerGlobalScope (SyncExecutor)
     #[cfg(feature = "sync-api")]
     if let Ok(worker) = global.dyn_into::<web_sys::DedicatedWorkerGlobalScope>() {
-        return worker.navigator().hardware_concurrency() as usize;
+        return worker.navigator().hardware_concurrency() as u32;
     }
 
     // Fallback
@@ -85,7 +85,7 @@ struct WorkerPool {
     #[cfg(feature = "sync-api")]
     next_task_id: u64,
     next_chunk_id: u64,
-    next_worker: usize,
+    next_worker: u32,
 }
 
 impl WorkerPool {
@@ -100,8 +100,11 @@ impl WorkerPool {
         }
     }
 
-    fn num_workers(&self) -> usize {
-        self.workers.len()
+    fn num_workers(&self) -> u32 {
+        self.workers
+            .len()
+            .try_into()
+            .expect("workers len should not be > u32::MAX and usize is 32b on wasm")
     }
 
     #[cfg(feature = "sync-api")]
@@ -118,7 +121,7 @@ impl WorkerPool {
         id
     }
 
-    fn next_worker_idx(&mut self) -> usize {
+    fn next_worker_idx(&mut self) -> u32 {
         let num = self.num_workers();
         if num == 0 {
             return 0;
@@ -153,7 +156,7 @@ impl WorkerPool {
 /// ```
 pub async fn init_pool(
     mode: PoolMode<'_>,
-    num_workers: Option<usize>,
+    num_workers: Option<u32>,
     wasm_url: &str,
     bindgen_url: &str,
 ) -> Result<(), String> {
@@ -178,7 +181,7 @@ pub async fn init_pool(
 ///
 /// Used internally by `init_pool` (async) and `SyncExecutor` (sync).
 pub(crate) async fn init_pool_with_handler(
-    num_workers: Option<usize>,
+    num_workers: Option<u32>,
     worker_url: &str,
     result_handler: Option<AsyncResultHandler>,
 ) -> Result<(), String> {
@@ -194,7 +197,7 @@ pub(crate) async fn init_pool_with_handler(
         Ok(())
     })?;
 
-    let workers_ready = Rc::new(RefCell::new(0usize));
+    let workers_ready = Rc::new(RefCell::new(0));
     let (ready_tx, ready_rx) = oneshot::channel::<Result<(), String>>();
     let ready_tx = Rc::new(RefCell::new(Some(ready_tx)));
 
@@ -254,7 +257,7 @@ pub(crate) async fn init_pool_with_handler(
 /// The compute workers pool will be created by the SyncExecutor.
 #[cfg(feature = "sync-api")]
 async fn init_pool_sync(
-    num_workers: Option<usize>,
+    num_workers: Option<u32>,
     wasm_url: &str,
     bindgen_url: &str,
     coordinator_url: &str,
@@ -272,7 +275,7 @@ async fn init_pool_sync(
 
 #[cfg(feature = "sync-api")]
 pub async fn init_pool_sync_executor_only(
-    num_workers: Option<usize>,
+    num_workers: Option<u32>,
     wasm_url: &str,
     bindgen_url: &str,
 ) -> Result<(), String> {
@@ -286,9 +289,9 @@ pub async fn init_pool_sync_executor_only(
 
 fn handle_worker_message(
     event: web_sys::MessageEvent,
-    workers_ready: &Rc<RefCell<usize>>,
+    workers_ready: &Rc<RefCell<u32>>,
     ready_tx: &ReadySender,
-    num_workers: usize,
+    num_workers: u32,
 ) {
     let msg: WorkerToMain = match messages::from_js(event.data()) {
         Ok(m) => m,
@@ -336,7 +339,7 @@ pub fn is_pool_initialized() -> bool {
 }
 
 /// Get the number of workers in the pool
-pub fn num_workers() -> usize {
+pub fn num_workers() -> u32 {
     POOL.with(|pool| pool.borrow().as_ref().map(|p| p.num_workers()).unwrap_or(0))
 }
 
@@ -359,7 +362,7 @@ fn submit_chunk<F: RegisteredFn>(
         handler.register_waiter(chunk_id, tx);
 
         let worker_idx = pool.next_worker_idx();
-        if let Some(worker) = pool.workers.get(worker_idx) {
+        if let Some(worker) = pool.workers.get(worker_idx as usize) {
             send_to_worker(
                 worker,
                 &MainToWorker::Chunk {
@@ -391,7 +394,7 @@ pub(crate) fn submit_chunk_sync<F: RegisteredFn>(
         let chunk_id = pool.next_chunk_id();
 
         let worker_idx = pool.next_worker_idx();
-        if let Some(worker) = pool.workers.get(worker_idx) {
+        if let Some(worker) = pool.workers.get(worker_idx as usize) {
             send_to_worker(
                 worker,
                 &MainToWorker::Chunk {
@@ -424,7 +427,7 @@ where
         return Err("No workers initialized".to_string());
     }
 
-    let chunk_size = data.len().div_ceil(num_workers);
+    let chunk_size = data.len().div_ceil(num_workers as usize);
     let chunks: Vec<Vec<I>> = data.chunks(chunk_size).map(|c| c.to_vec()).collect();
 
     let mut receivers = Vec::with_capacity(chunks.len());
@@ -467,7 +470,7 @@ where
 
     let task_id = next_task_id()?;
 
-    let chunk_size = data.len().div_ceil(num_workers);
+    let chunk_size = data.len().div_ceil(num_workers as usize);
     let chunks: Vec<Vec<I>> = data.chunks(chunk_size).map(|c| c.to_vec()).collect();
     // Register the task in the coordinator
     register_task(task_id, chunks.len())?;

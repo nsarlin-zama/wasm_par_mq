@@ -3,8 +3,8 @@ use web_time::Instant;
 use ark_ec::short_weierstrass::Affine;
 use ark_ec::{AffineRepr, CurveGroup};
 use ark_ff::{AdditiveGroup, BigInteger, Field, Fp, PrimeField};
-use wasm_par_mq::{IntoParallelIterator, ParallelIterator, par_fn, register_fn};
 use serde::{Deserialize, Serialize};
+use wasm_par_mq::{IntoParallelIterator, ParallelIterator, par_fn, register_fn};
 
 use crate::curve_446::g1::G1Projective;
 use crate::{SerializableFp, SerializableG1Affine};
@@ -290,7 +290,7 @@ pub async fn msm_wnaf_g1_446_parallel(
 
     // Get number of workers to determine chunking
     let num_workers = wasm_par_mq::num_workers().max(1);
-    let chunk_size = bases.len().div_ceil(num_workers);
+    let chunk_size = bases.len().div_ceil(num_workers as usize);
 
     // Zip bases and scalars, then split into chunks for each worker
     let start = Instant::now();
@@ -342,7 +342,7 @@ pub fn msm_wnaf_g1_446_parallel_sync(input: MsmSyncInput) -> SerializableG1Affin
 
     // Get number of workers to determine chunking
     let num_workers = wasm_par_mq::num_workers().max(1);
-    let chunk_size = bases.len().div_ceil(num_workers);
+    let chunk_size = bases.len().div_ceil(num_workers as usize);
 
     // Zip bases and scalars, then split into chunks for each worker
     let start = Instant::now();
@@ -377,4 +377,8 @@ pub fn msm_wnaf_g1_446_parallel_sync(input: MsmSyncInput) -> SerializableG1Affin
     web_sys::console::log_1(&format!("[sync] sum: {:#?}", start.elapsed()).into());
     SerializableG1Affine::uncompressed(res.into_affine())
 }
-register_fn!(msm_wnaf_g1_446_parallel_sync, MsmSyncInput, SerializableG1Affine);
+register_fn!(
+    msm_wnaf_g1_446_parallel_sync,
+    MsmSyncInput,
+    SerializableG1Affine
+);

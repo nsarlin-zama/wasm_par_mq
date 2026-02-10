@@ -60,7 +60,7 @@ const SYNC_EXECUTOR_JS_TEMPLATE: &str = include_str!("../js/sync_executor.js");
 pub(crate) fn create_sync_executor_url(
     wasm_url: &str,
     bindgen_url: &str,
-    num_workers: Option<usize>,
+    num_workers: Option<u32>,
 ) -> String {
     let js_code = SYNC_EXECUTOR_JS_TEMPLATE
         .replace("__WASM_URL__", wasm_url)
@@ -83,7 +83,7 @@ pub(crate) fn create_sync_executor_url(
 }
 
 pub(crate) async fn register_sync_executor(
-    num_workers: Option<usize>,
+    num_workers: Option<u32>,
     wasm_url: &str,
     bindgen_url: &str,
 ) -> Result<(), String> {
@@ -178,8 +178,7 @@ fn handle_sync_executor_message(event: web_sys::MessageEvent, ready_tx: &ReadySe
 
 /// Entry point called from sync_executor.js bootstrap.
 #[wasm_bindgen]
-// TODO: use Option<u32> for num_workers
-pub fn start_sync_executor(wasm_url: &str, bindgen_url: &str, num_workers: Option<usize>) {
+pub fn start_sync_executor(wasm_url: &str, bindgen_url: &str, num_workers: Option<u32>) {
     use crate::worker::create_worker_url;
 
     let origin = web_sys::Url::new(wasm_url)

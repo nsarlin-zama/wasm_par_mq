@@ -103,7 +103,7 @@ pub fn init() {
 /// Initialize the parallel execution pool
 #[wasm_bindgen]
 pub async fn init_parallel(
-    num_workers: usize,
+    num_workers: u32,
     wasm_url: &str,
     bindgen_url: &str,
 ) -> Result<(), JsValue> {
@@ -190,7 +190,7 @@ pub async fn run_msm_compare(data: JsValue) -> Result<String, JsValue> {
 /// Initialize the parallel execution pool in sync mode
 #[wasm_bindgen]
 pub async fn init_parallel_sync(
-    num_workers: usize,
+    num_workers: u32,
     wasm_url: &str,
     bindgen_url: &str,
     coordinator_url: &str,

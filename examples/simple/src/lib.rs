@@ -115,7 +115,7 @@ pub async fn compute_distances_js(points: JsValue) -> Result<Vec<f64>, JsValue> 
 /// Initialize the parallel execution pool
 #[wasm_bindgen]
 pub async fn init_parallel(
-    num_workers: usize,
+    num_workers: u32,
     wasm_url: &str,
     bindgen_url: &str,
 ) -> Result<(), JsValue> {
@@ -174,7 +174,7 @@ pub async fn count_primes_batch_sync(numbers: Vec<u64>) -> Result<Vec<u64>, JsVa
 /// Initialize the parallel execution pool in sync mode
 #[wasm_bindgen]
 pub async fn init_parallel_sync(
-    num_workers: usize,
+    num_workers: u32,
     wasm_url: &str,
     bindgen_url: &str,
     coordinator_url: &str,
