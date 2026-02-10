@@ -110,14 +110,15 @@ impl WorkerPool {
     #[cfg(feature = "sync-api")]
     fn next_task_id(&mut self) -> u64 {
         let id = self.next_task_id;
-        self.next_task_id += 1;
+        self.next_task_id.checked_add(1).expect("task id overflow");
         id
     }
 
     fn next_chunk_id(&mut self) -> u64 {
         let id = self.next_chunk_id;
-        // TODO: handle overflows?
-        self.next_chunk_id += 1;
+        self.next_chunk_id
+            .checked_add(1)
+            .expect("chunk id overflow");
         id
     }
 
@@ -127,7 +128,7 @@ impl WorkerPool {
             return 0;
         }
         let idx = self.next_worker;
-        self.next_worker = (idx + 1) % num;
+        self.next_worker = idx.checked_add(1).expect("worker idx overflow") % num;
         idx
     }
 }

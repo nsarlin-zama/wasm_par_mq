@@ -48,8 +48,7 @@ impl SyncExecutor {
 
     fn next_job_id(&mut self) -> u64 {
         let id = self.next_job_id;
-        // TODO: handle overflows?
-        self.next_job_id += 1;
+        self.next_job_id.checked_add(1).expect("job id overflow");
         id
     }
 }
