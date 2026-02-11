@@ -85,18 +85,8 @@ fn handle_chunk_message(event: MessageEvent) {
         task_id,
     } = msg;
 
-    let outcome = match registry::execute(fn_id, &data) {
-        Ok(result) => ChunkOutcome {
-            chunk_id,
-            data: result,
-            error: None,
-        },
-        Err(e) => ChunkOutcome {
-            chunk_id,
-            data: Vec::new(),
-            error: Some(e),
-        },
-    };
+    let result = registry::execute(fn_id, &data);
+    let outcome = ChunkOutcome { chunk_id, result };
 
     #[cfg(feature = "sync-api")]
     if let Some(task_id) = task_id {

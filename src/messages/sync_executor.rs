@@ -19,6 +19,11 @@ pub(crate) enum MainToSyncExecutor {
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) enum SyncExecutorToMain {
     Ready,
-    Result { job_id: u64, data: Vec<u8> },
-    Error { job_id: u64, msg: String },
+    Done(JobOutcome),
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct JobOutcome {
+    pub(crate) job_id: u64,
+    pub(crate) result: Result<Vec<u8>, String>,
 }

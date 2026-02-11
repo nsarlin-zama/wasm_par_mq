@@ -318,11 +318,7 @@ fn handle_worker_message(
                 if let Some(ref mut p) = *pool.borrow_mut()
                     && let Some(handler) = p.result_handler.as_mut()
                 {
-                    if let Some(msg) = chunk_outcome.error {
-                        handler.handle_result(chunk_outcome.chunk_id, Err(msg))
-                    } else {
-                        handler.handle_result(chunk_outcome.chunk_id, Ok(chunk_outcome.data))
-                    }
+                    handler.handle_result(chunk_outcome.chunk_id, chunk_outcome.result)
                 } else {
                     // Not a lot to do here appart from logging
                     web_sys::console::warn_1(

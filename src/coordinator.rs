@@ -238,18 +238,22 @@ pub(crate) fn wait_task(task_id: u64) -> Result<Vec<Vec<u8>>, String> {
         .map_err(|e| format!("Failed to deserialize task {task_id} result: {e}"))?;
 
     // Sort by chunk_id
-    let mut results = parsed.results;
-    results.sort_by_key(|r| r.chunk_id);
+    let mut outcomes = parsed.results;
+    outcomes.sort_by_key(|r| r.chunk_id);
 
-    // Check for errors and propagate the first one
-    for r in &results {
-        if let Some(ref err) = r.error {
-            return Err(format!("Chunk {} failed: {}", r.chunk_id, err));
-        }
-    }
+    // Early return if any chunk returned an error
+    let outcomes = outcomes
+        .into_iter()
+        .map(|outcome| {
+            outcome
+                .result
+                .map_err(|err| format!("Chunk {} failed: {}", outcome.chunk_id, err))
+        })
+        // At this point we have Vec<Result>, we use collect to convert to Result<Vec>
+        .collect::<Result<Vec<_>, _>>()?;
 
     // If there is no error, return the data in order
-    Ok(results.into_iter().map(|r| r.data).collect())
+    Ok(outcomes)
 }
 
 pub(crate) fn cancel_task(task_id: u64) -> Result<(), String> {

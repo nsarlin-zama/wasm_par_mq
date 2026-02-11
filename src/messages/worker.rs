@@ -27,6 +27,5 @@ pub(crate) enum WorkerToMain {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct ChunkOutcome {
     pub chunk_id: u64,
-    pub data: Vec<u8>,
-    pub error: Option<String>,
+    pub result: Result<Vec<u8>, String>,
 }

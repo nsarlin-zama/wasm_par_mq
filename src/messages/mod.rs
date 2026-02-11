@@ -11,7 +11,7 @@ pub(crate) use coordinator::{CoordinatorToSyncExecutor, WorkerToCoordinator};
 #[cfg(feature = "sync-api")]
 mod sync_executor;
 #[cfg(feature = "sync-api")]
-pub(crate) use sync_executor::{MainToSyncExecutor, SyncExecutorToMain};
+pub(crate) use sync_executor::{JobOutcome, MainToSyncExecutor, SyncExecutorToMain};
 
 use serde::{Deserialize, Serialize};
 

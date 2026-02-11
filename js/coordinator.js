@@ -56,17 +56,17 @@ function handleRequest(request, pathname) {
     // (from worker) Signal that a task is done
     if (method === 'POST' && pathname === '/__wasm_par__/done') {
         return request.json().then(body => {
-            const { task_id, chunk_id, data, error } = body;
+            const { task_id, chunk_id, result } = body;
             const task = tasks.get(task_id);
             if (!task) {
                 return jsonResponse(404, { message: 'Task not found' });
             }
-            task.results.push({ chunk_id, data, error })
+            task.results.push({ chunk_id, result })
             task.completed += 1;
             console.log(`Task ${task_id}: ${task.completed}/${task.expected} chunks done`);
 
             // Return early on error
-            if (error && task.resolver) {
+            if (result.Err !== undefined && task.resolver) {
                 task.resolver(jsonResponse(200, { results: task.results }));
                 tasks.delete(task_id);
                 return jsonResponse(200, {});

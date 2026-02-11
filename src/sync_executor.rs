@@ -23,7 +23,7 @@ use wasm_bindgen::prelude::*;
 use web_sys::{DedicatedWorkerGlobalScope, MessageEvent, Worker};
 
 use crate::coordinator::CoordinatorUrl;
-use crate::messages::{self, MainToSyncExecutor, SyncExecutorToMain};
+use crate::messages::{self, JobOutcome, MainToSyncExecutor, SyncExecutorToMain};
 use crate::pool::{self, ReadySender};
 use crate::registry::{FnEntry, RegisteredFn};
 
@@ -151,23 +151,20 @@ fn handle_sync_executor_message(event: web_sys::MessageEvent, ready_tx: &ReadySe
                     let _ = tx.send(Ok(()));
                 }
             }
-            SyncExecutorToMain::Result { job_id, data } => {
+            SyncExecutorToMain::Done(outcome) => {
                 SYNC_EXECUTOR.with(|executor| {
-                    // TODO: handle errors?
                     if let Some(ref mut executor) = *executor.borrow_mut()
-                        && let Some(tx) = executor.waiters.remove(&job_id)
+                        && let Some(tx) = executor.waiters.remove(&outcome.job_id)
                     {
-                        let _ = tx.send(Ok(data));
-                    }
-                });
-            }
-            SyncExecutorToMain::Error { job_id, msg } => {
-                SYNC_EXECUTOR.with(|executor| {
-                    // TODO: handle errors?
-                    if let Some(ref mut executor) = *executor.borrow_mut()
-                        && let Some(tx) = executor.waiters.remove(&job_id)
-                    {
-                        let _ = tx.send(Err(msg));
+                        let _ = tx.send(outcome.result);
+                    } else {
+                        web_sys::console::warn_1(
+                            &format!(
+                                "SyncExecutor: dropping result for job {}, no waiter",
+                                outcome.job_id
+                            )
+                            .into(),
+                        );
                     }
                 });
             }
@@ -255,14 +252,9 @@ fn handle_job_message(event: MessageEvent) {
             data,
         } => {
             // Execute the registered function
-            let result = match crate::registry::execute(fn_id, &data) {
-                Ok(output) => SyncExecutorToMain::Result {
-                    job_id,
-                    data: output,
-                },
-                Err(e) => SyncExecutorToMain::Error { job_id, msg: e },
-            };
-            send_to_main(&result);
+            let result = crate::registry::execute(fn_id, &data);
+            let outcome = JobOutcome { job_id, result };
+            send_to_main(&SyncExecutorToMain::Done(outcome));
         }
     }
 }
